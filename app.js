@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.4)
+/* 실검위젯 웹 UI (web-2.0.5)
+ * - v2.0.5: 상세 모달에 `상세 내용 분석` 버튼·심층 분석 카드 추가(여러 기사 취합 → AI 상세 분석/기사 취합 폴백, 상세 분석 복사·접기)
  * - v2.0.4: 국내 TOP 실제 개수 표시 · 네이버 많이 본 뉴스 순위 1..N 고유 표시 · Gemini 연결 테스트 버튼 · 소스 안내(구글 교차검증/한글 전용) 문구
  * - v2.0.3: 표시용 제목 정돈(느낌표·물결·말줄임 제거, 원본 키워드는 유지) + 일본·해외 번역 요약 찌꺼기 필터(안내문·홍보 문구·깨진 조각·껍데기 문장)
  * - v2.0.1: 요약 품질 후처리(기자 서명·클로징 문구 제거, 사건 문장 리드 재정렬, 무관 토픽 문장 제거)
@@ -7,6 +8,7 @@
  * - 네이티브 브릿지 계약(모두 비동기, 결과는 window.__silgumResolve(reqId, jsonString)):
  *     getTrends(reqId, scope, source, force)
  *     getKeywordDetail(reqId, keyword, scope, country, sourceUrl, extraJson)  → 사진은 __silgumPhoto(reqId, json|null)
+ *     fetchDeepAnalysis(reqId, keyword, scope, country, sourceUrl, extraJson)  → 상세 내용 분석(심층 분석)
  *     translateKeyword(reqId, text, from, to)
  *     getSettings(reqId) / saveSettings(reqId, json) / testGemini(reqId)
  *     getAppInfo(reqId) / checkUpdate(reqId, force) / openExternalUrl(reqId, url)
@@ -15,7 +17,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.4';
+  var WEB_UI_VERSION = 'web-2.0.5';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -91,15 +93,16 @@
     clearTimeout(toast._t);
     toast._t = setTimeout(function () { el.hidden = true; }, 2200);
   }
-  function copyText(text) {
+  function copyText(text, msg) {
     if (!text) return;
+    var doneMsg = msg || '요약 내용을 복사했어요.';
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { toast('요약 내용을 복사했어요.'); }, function () { legacyCopy(text); });
+      navigator.clipboard.writeText(text).then(function () { toast(doneMsg); }, function () { legacyCopy(text, doneMsg); });
     } else {
-      legacyCopy(text);
+      legacyCopy(text, doneMsg);
     }
   }
-  function legacyCopy(text) {
+  function legacyCopy(text, msg) {
     try {
       var ta = document.createElement('textarea');
       ta.value = text;
@@ -107,7 +110,7 @@
       document.body.appendChild(ta); ta.select();
       document.execCommand('copy');
       document.body.removeChild(ta);
-      toast('요약 내용을 복사했어요.');
+      toast(msg || '요약 내용을 복사했어요.');
     } catch (e) { toast('복사하지 못했어요.'); }
   }
 
@@ -570,7 +573,10 @@
       showOriginal: false,
       detail: null,
       photo: null,
-      error: ''
+      error: '',
+      extra: null,
+      // v2.0.5 – 상세 내용 분석 상태(키워드가 바뀌면 openDetail 이 새 상태를 만든다)
+      deep: { status: 'idle', data: null, error: '', open: false }
     };
     S.detail = state;
     renderDetailShell();
@@ -583,6 +589,7 @@
     if (!extra.badges && item && item.badges) extra.badges = item.badges;
     if (item && item.summary && extra.summary == null) extra.summary = item.summary;
     if (item && item.traffic && extra.traffic == null) extra.traffic = item.traffic;
+    state.extra = extra;
     var photoCb = function (photo) {
       if (!S.detail || S.detail.id !== state.id) return;
       state.photo = photo;
@@ -681,8 +688,15 @@
       (tag ? '<span class="summary-tag">' + esc(tag) + '</span>' : '') + '</div>' +
       '<div class="summary-body">' + renderSummaryHtml(sumText) + '</div>' +
       (d.summaryNote ? '<div class="summary-note">' + esc(d.summaryNote) + '</div>' : '') +
-      (sumText ? '<div class="summary-div"></div><div class="copy-row"><button class="copy-btn" id="btn-copy-summary">⧉  요약 내용 복사</button></div>' : '') +
+      '<div class="summary-div"></div><div class="copy-row">' +
+      (sumText ? '<button class="copy-btn" id="btn-copy-summary">⧉  요약 내용 복사</button>' : '') +
+      '<button class="copy-btn accent" id="btn-deep-analysis"' + (st.deep && st.deep.status === 'loading' ? ' disabled' : '') + '>' +
+      (st.deep && st.deep.status === 'loading' ? '분석 중…' : '📊 상세 내용 분석') + '</button>' +
+      '</div>' +
       '</div>';
+
+    // v2.0.5 – 📊 상세 내용 분석 카드 (핵심 요약 바로 아래)
+    h += buildDeepCardHtml();
 
     // 관련 사진 카드 (요약 바로 아래)
     h += '<div id="detail-photo-slot"></div>';
@@ -707,6 +721,136 @@
       h += '<div class="empty" style="padding:26px 8px 10px">관련 기사가 아직 없어요. 아래 검색 버튼으로 바로 찾아볼 수 있어요.</div>';
     }
     return h;
+  }
+
+  // ---------------------------------------------------------------- v2.0.5 – 상세 내용 분석 (심층 분석)
+  function deepToPlain(marked) {
+    if (!marked) return '';
+    return String(marked)
+      .replace(/^\s*#{1,4}\s*/gm, '')
+      .replace(/\*\*/g, '')
+      .replace(/^\s*[•\-*]\s+/gm, '• ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  // 상세 분석 마크다운(## 섹션 → 좌측 컬러 바 소제목, • 불릿, 문단, **볼드**)
+  function renderDeepHtml(marked) {
+    if (!marked || !String(marked).trim()) return '<div class="deep-empty">상세 분석 내용이 아직 없어요.</div>';
+    var lines = String(marked).split('\n');
+    var out = '';
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      if (line.charAt(0) === '#') {
+        var label = line.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim();
+        if (label) out += '<div class="deep-sec"><span class="deep-bar"></span><span>' + esc(label) + '</span></div>';
+      } else if (/^[•\-·*]\s/.test(line)) {
+        var body = line.replace(/^[•\-·*]\s*/, '').trim();
+        if (body) out += '<div class="deep-bullet"><span class="deep-dot">•</span><span>' + boldHtml(body) + '</span></div>';
+      } else {
+        out += '<p class="deep-para">' + boldHtml(line) + '</p>';
+      }
+    }
+    return out || '<div class="deep-empty">상세 분석 내용이 아직 없어요.</div>';
+  }
+
+  function buildDeepCardHtml() {
+    var st = S.detail;
+    if (!st || !st.deep) return '';
+    var deep = st.deep;
+    if (deep.status === 'idle') return '';
+    var h = '<div class="deep-card" id="deep-card">';
+    h += '<div class="deep-head"><span class="deep-icon">📊</span><span class="deep-title">상세 내용 분석</span>';
+    if (deep.status === 'done' && deep.data) {
+      h += '<span class="deep-tag" id="deep-tag">' + esc(deep.data.tag || 'AI 상세 분석') + '</span>';
+    }
+    h += '</div>';
+    if (deep.status === 'loading') {
+      h += '<div class="deep-loading" id="deep-loading">여러 기사를 취합해 상세 분석 중…</div>' +
+        '<div class="skeleton-line"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div>' +
+        '</div>';
+      return h;
+    }
+    if (deep.status === 'error') {
+      h += '<div class="deep-note err" id="deep-note">' + esc(deep.error || '상세 내용을 분석하지 못했어요.') + '</div>' +
+        '</div>';
+      return h;
+    }
+    if (!deep.open) return '';
+    var data = deep.data || {};
+    h += '<div class="deep-body" id="deep-body">' + renderDeepHtml(data.text || '') + '</div>';
+    if (data.note) h += '<div class="deep-note" id="deep-note">' + esc(data.note) + '</div>';
+    var srcs = data.sources || [];
+    if (srcs.length) {
+      h += '<div class="deep-sources" id="deep-sources"><div class="deep-sources-head">참고 기사 ' + srcs.length + '건</div>';
+      srcs.forEach(function (s) {
+        var meta = [s.source || '', s.pubDate || ''].filter(function (x) { return !!String(x).trim(); }).join(' · ');
+        h += '<button class="deep-source" data-url="' + esc(s.url || '') + '">' +
+          '<span class="deep-source-mid"><span class="deep-source-title">' + esc(s.title || '') + '</span>' +
+          (meta ? '<span class="deep-source-meta">' + esc(meta) + '</span>' : '') + '</span>' +
+          '<span class="chev">›</span></button>';
+      });
+      h += '</div>';
+    }
+    h += '<div class="summary-div"></div><div class="copy-row">' +
+      '<button class="copy-btn" id="btn-copy-deep">⧉  상세 분석 복사</button>' +
+      '<button class="copy-btn plain" id="btn-collapse-deep">접기</button>' +
+      '</div></div>';
+    return h;
+  }
+
+  function toggleDeepAnalysis() {
+    var st = S.detail;
+    if (!st || !st.detail || !st.deep) return;
+    if (st.deep.status === 'loading') return;
+    if (st.deep.status === 'done' && st.deep.data) {
+      // 이미 불러온 상태면 재호출 없이 펼치기/접기 토글만 한다.
+      st.deep.open = !st.deep.open;
+      renderDetail();
+      if (st.deep.open) scrollDeepIntoView();
+      return;
+    }
+    st.deep.status = 'loading';
+    st.deep.error = '';
+    st.deep.open = true;
+    renderDetail();
+    var stateId = st.id;
+    var articleUrl = (st.detail && st.detail.articleUrl) || (st.item && st.item.url) || '';
+    call('fetchDeepAnalysis', st.keyword, st.scope, st.country, articleUrl, JSON.stringify(st.extra || {}))
+      .then(function (res) {
+        if (!S.detail || S.detail.id !== stateId) return;
+        var cur = S.detail;
+        if (!res || !res.ok) {
+          cur.deep.status = 'error';
+          cur.deep.error = (res && res.error) || '상세 내용을 분석하지 못했어요.';
+          renderDetail();
+          return;
+        }
+        cur.deep.status = 'done';
+        cur.deep.data = res;
+        cur.deep.open = true;
+        renderDetail();
+        scrollDeepIntoView();
+      }, function (err) {
+        if (!S.detail || S.detail.id !== stateId) return;
+        S.detail.deep.status = 'error';
+        S.detail.deep.error = '상세 내용을 분석하지 못했어요.' + (err ? ' (' + err + ')' : '');
+        renderDetail();
+      });
+  }
+
+  function scrollDeepIntoView() {
+    var card = $('deep-card');
+    if (!card || !card.scrollIntoView) return;
+    try { card.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+  }
+
+  function copyDeepAnalysis() {
+    var st = S.detail;
+    if (!st || !st.deep || !st.deep.data) return;
+    var data = st.deep.data;
+    copyText(data.plain || deepToPlain(data.text || ''), '상세 분석을 복사했어요.');
   }
 
   function renderSummaryHtml(marked) {
@@ -1263,6 +1407,16 @@
       }
       return;
     }
+    // v2.0.5 – 상세 내용 분석 버튼 · 접기 · 상세 분석 복사 · 참고 기사 링크
+    if (t.closest('#btn-deep-analysis')) { toggleDeepAnalysis(); return; }
+    if (t.closest('#btn-collapse-deep')) {
+      var stD = S.detail;
+      if (stD && stD.deep && stD.deep.data) { stD.deep.open = false; renderDetail(); }
+      return;
+    }
+    if (t.closest('#btn-copy-deep')) { copyDeepAnalysis(); return; }
+    var deepSrc = t.closest('.deep-source');
+    if (deepSrc && deepSrc.getAttribute('data-url')) { call('openExternalUrl', deepSrc.getAttribute('data-url')); return; }
     var photo = t.closest('.photo-card');
     if (photo && photo.getAttribute('data-url')) { call('openExternalUrl', photo.getAttribute('data-url')); return; }
     var newsRow = t.closest('.news-row');
@@ -1712,7 +1866,7 @@
         return call('getAppInfo').then(function (info) {
           if (info && info.ok) {
             S.appInfo = info;
-            $('footer').textContent = '광고 없음 · 시그널 · 네이트 · Naver News · Google Trends 교차검증 · v' + (info.versionName || '2.0.2') + ' · ' + WEB_UI_VERSION;
+            $('footer').textContent = '광고 없음 · 시그널 · 네이트 · Naver News · Google Trends 교차검증 · v' + (info.versionName || '2.0.3') + ' · ' + WEB_UI_VERSION;
             if (info.update && info.update.checkedAt) {
               S.update.result = info.update.ok ? info.update : null;
               S.update.checkedAt = info.update.checkedAt;
@@ -1776,10 +1930,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.2', versionCode: 14, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.3', versionCode: 15, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.2', latestVersion: '2.0.2',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.2/silgum-widget-v2.0.2.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.3', latestVersion: '2.0.3',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.3/silgum-widget-v2.0.3.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
@@ -1865,7 +2019,32 @@
       if (method === 'getKeywordDetail') {
         return this.detail(args[0] || '', args[1] || 'domestic', args[2] || '', args[3] || '', args[4] || '{}');
       }
+      if (method === 'fetchDeepAnalysis') {
+        return this.deep(args[0] || '', args[1] || 'domestic', args[2] || '', args[3] || '', args[4] || '{}');
+      }
       return { ok: false, error: '지원하지 않는 호출' };
+    },
+    deep: function (keyword, scope, country, sourceUrl, extraJson) {
+      var overseas = scope === 'overseas';
+      var text = '## 배경과 발단\n' +
+        '**' + keyword + '** 이슈가 오늘 실시간 검색어 상위권에 오르며 관심이 커졌다. 관련 보도가 잇따라 나오면서 주요 언론사들이 배경을 함께 전했다.\n\n' +
+        '## 상세 경과 및 핵심 내용\n' +
+        '• 현장·당국 설명에 따르면 **핵심 내용**은 이렇다. (미리보기 데모 상세 분석)\n' +
+        '• 여러 기사에서 확인된 사실과 수치가 차례로 정리됐다.\n' +
+        '• 관계 기관은 추가 확인에 나섰다.\n\n' +
+        '## 반응과 입장\n' +
+        '• 당사자와 관계자들의 입장이 엇갈려 논란이 이어지고 있다.\n\n' +
+        '## 향후 전망 및 체크포인트\n' +
+        '• 추가 발표와 후속 조치가 예정돼 있어 다음 보도가 지켜볼 지점이다.';
+      var sources = overseas
+        ? [{ title: keyword + ' 관련 현지 보도', source: '예시뉴스', pubDate: '1시간 전', url: 'https://example.com/deep-1' }]
+        : [
+          { title: keyword + ' 관련 최신 기사', source: '연합뉴스', pubDate: '12.26 11:20', url: 'https://example.com/api-1' },
+          { title: keyword + ' 관련 보도', source: '한국일보', pubDate: '12.26 10:40', url: 'https://example.com/rss-1' }
+        ];
+      void sourceUrl; void extraJson;
+      return { ok: true, keyword: keyword, scope: scope, country: country, text: text, plain: deepToPlain(text),
+        tag: 'AI 상세 분석', note: '', sources: sources, cached: false };
     },
     detail: function (keyword, scope, country, sourceUrl, extraJson) {
       var overseas = scope === 'overseas';
