@@ -1,20 +1,21 @@
-/* 실검위젯 웹 UI (web-2.0.3)
+/* 실검위젯 웹 UI (web-2.0.4)
+ * - v2.0.4: 국내 TOP 실제 개수 표시 · 네이버 많이 본 뉴스 순위 1..N 고유 표시 · Gemini 연결 테스트 버튼 · 소스 안내(구글 교차검증/한글 전용) 문구
  * - v2.0.3: 표시용 제목 정돈(느낌표·물결·말줄임 제거, 원본 키워드는 유지) + 일본·해외 번역 요약 찌꺼기 필터(안내문·홍보 문구·깨진 조각·껍데기 문장)
  * - v2.0.1: 요약 품질 후처리(기자 서명·클로징 문구 제거, 사건 문장 리드 재정렬, 무관 토픽 문장 제거)
- * - 실검위젯 v2.0.0~2.0.1 하이브리드 셸의 WebView 안에서 네이티브 브릿지(window.SilgumBridge)와 통신한다.
+ * - 실검위젯 v2.0.0~2.0.2 하이브리드 셸의 WebView 안에서 네이티브 브릿지(window.SilgumBridge)와 통신한다.
  * - 브릿지가 없는 일반 브라우저에서는 안내 배너와 함께 데모 데이터로 화면을 미리 보여 준다.
  * - 네이티브 브릿지 계약(모두 비동기, 결과는 window.__silgumResolve(reqId, jsonString)):
  *     getTrends(reqId, scope, source, force)
  *     getKeywordDetail(reqId, keyword, scope, country, sourceUrl, extraJson)  → 사진은 __silgumPhoto(reqId, json|null)
  *     translateKeyword(reqId, text, from, to)
- *     getSettings(reqId) / saveSettings(reqId, json)
+ *     getSettings(reqId) / saveSettings(reqId, json) / testGemini(reqId)
  *     getAppInfo(reqId) / checkUpdate(reqId, force) / openExternalUrl(reqId, url)
  *     openKeySettings(reqId) / openWidgetSettings(reqId) / getLaunchKeyword(reqId)
  */
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.3';
+  var WEB_UI_VERSION = 'web-2.0.4';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -262,7 +263,7 @@
     if (S.tab === 'domestic') {
       if (S.loadingDomestic && (!S.domestic || !S.domestic.items || !S.domestic.items.length)) sub.textContent = '불러오는 중…';
       else if (S.domestic && S.domestic.updatedAt && S.domestic.items && S.domestic.items.length) {
-        sub.textContent = '기준 ' + hhmm(S.domestic.updatedAt) + ' · 소스 ' + (S.domestic.sourceCount || 0) + '개 · ' + modeLabel();
+        sub.textContent = '기준 ' + hhmm(S.domestic.updatedAt) + ' · 소스 ' + (S.domestic.sourceCount || 0) + '개(구글 교차검증) · ' + modeLabel();
       } else sub.textContent = '광고 없는 실시간 검색어 · ' + modeLabel();
     } else {
       var r = S.overseas[S.geo];
@@ -348,7 +349,8 @@
 
   function renderDomestic() {
     var d = S.domestic;
-    $('section-title').textContent = '실시간 통합 TOP 20';
+    var topCount = d && d.items && d.items.length ? Math.min(20, d.items.length) : 20;
+    $('section-title').textContent = '실시간 통합 TOP ' + topCount;
     $('section-right').textContent = d && d.updatedAt ? '기준 ' + hhmm(d.updatedAt) : '';
     var rowsEl = $('rows'), naverSec = $('naver-section'), emptyEl = $('empty'), statusEl = $('status-line');
     if (!d || !d.items || !d.items.length) {
@@ -388,8 +390,10 @@
       $('naver-title').textContent = '네이버 많이 본 뉴스 TOP ' + d.naverTop.length;
       var nh = '';
       d.naverTop.forEach(function (a, i) {
+        // web-2.0.4 – 언론사별 랭킹(각 언론사 1위가 모두 '1')을 그대로 쓰면 순위가 1,1,1… 로 중복돼
+        // 이 목록의 표시 순서 1..N 을 쓴다.
         nh += '<button class="news-card" data-kind="naver" data-idx="' + i + '">' +
-          '<span class="rank">' + esc(a.rank) + '</span>' +
+          '<span class="rank">' + (i + 1) + '</span>' +
           '<span class="row-mid"><span class="title">' + esc(a.title) + '</span>' +
           '<span class="press" style="display:block">' + esc(a.press) + '</span></span>' +
           '<span class="chev">›</span></button>';
@@ -1403,7 +1407,7 @@
     var s = S.settings || {};
     var w = s.widget || { theme: 'dark', fontLevel: 2, alphaPercent: 80 };
     var info = S.appInfo || {};
-    var appVer = info.versionName || (IS_DEMO ? '2.0.1' : '2.0.1');
+    var appVer = info.versionName || '2.0.2';
     var h = '<div class="sheet-card" role="dialog" aria-modal="true" aria-label="설정">' +
       '<div class="sheet-handle"></div>' +
       '<div class="settings-head"><div class="sheet-title">설정</div><button class="close-btn" id="settings-close" aria-label="닫기">✕</button></div>' +
@@ -1455,12 +1459,63 @@
       '<div class="set-row"><span class="set-label">네이버 API HUB (검색어트렌드·뉴스)</span><span class="status-chip' + (s.hasNaverKeys ? ' on' : '') + '">' + (s.hasNaverKeys ? '사용 중' : '미설정') + '</span></div>' +
       '<div class="set-row"><span class="set-label">Gemini AI 요약</span><span class="status-chip' + (s.hasGeminiKey ? ' on' : '') + '">' + (s.hasGeminiKey ? '사용 중' : '미설정') + '</span></div>' +
       '<button class="wide-btn" id="btn-key-settings">네이버 API · Gemini 키 설정</button>' +
-      '<div class="set-note">키를 넣지 않아도 4개 소스(구글·시그널·네이트·네이버 뉴스)로 기본 작동해요. 키는 기기 안에만 저장되고 웹 화면으로는 전달되지 않아요.</div>' +
+      '<button class="wide-btn plain" id="btn-test-gemini">Gemini 연결 테스트</button>' +
+      '<div class="set-result" id="gemini-test-result"></div>' +
+      '<div class="set-note">국내 실검은 한글 검색어만 보여 주고, 구글 트렌드는 시그널·네이트·네이버 뉴스와 겹칠 때 교차 검증(+)으로 반영해요. ' +
+      '키를 넣지 않아도 시그널·네이트·네이버 뉴스로 기본 작동해요. 키는 기기 안에만 저장되고 웹 화면으로는 전달되지 않아요.</div>' +
       '</div>' +
 
       '</div></div>';
     $('settings-sheet').innerHTML = h;
     renderSettingsUpdateState();
+    if (S.geminiTest) renderGeminiTestResult(S.geminiTest);
+  }
+
+  // ---------------------------------------------------------------- v2.0.4 – Gemini 연결 테스트
+  function renderGeminiTestResult(r) {
+    var el = $('gemini-test-result');
+    if (!el || !r) return;
+    if (r.ok) {
+      el.className = 'set-result ok';
+      el.textContent = '✓ 연결 성공 · 모델 ' + (r.model || '-') + ' · HTTP ' + (r.httpCode || 200) + (r.ms ? ' · ' + r.ms + 'ms' : '');
+    } else {
+      var errText = r.error || '';
+      var hasCode = errText.indexOf('HTTP ') === 0;
+      el.className = 'set-result';
+      el.textContent = '✗ 연결 실패' + (r.model ? ' · 모델 ' + r.model : '') + (!hasCode && r.httpCode ? ' · HTTP ' + r.httpCode : '') + (errText ? ' · ' + errText : '');
+    }
+  }
+  function runGeminiTest() {
+    var el = $('gemini-test-result');
+    if (!S.settings || !S.settings.hasGeminiKey) {
+      S.geminiTest = { ok: false, httpCode: 0, model: '', error: 'Gemini API 키가 설정되지 않았어요. 먼저 키 설정에서 입력해 주세요.' };
+      renderGeminiTestResult(S.geminiTest);
+      return;
+    }
+    if (IS_DEMO) {
+      S.geminiTest = { ok: false, httpCode: 0, model: '', error: '앱(APK)에서만 Gemini 연결 테스트를 할 수 있어요.' };
+      renderGeminiTestResult(S.geminiTest);
+      return;
+    }
+    var btn = $('btn-test-gemini');
+    if (S.geminiTesting) return;
+    S.geminiTesting = true;
+    if (btn) { btn.disabled = true; btn.textContent = 'Gemini 연결 테스트 중…'; }
+    if (el) { el.className = 'set-result'; el.textContent = 'Gemini에 연결해 보는 중…'; }
+    call('testGemini').then(function (r) {
+      S.geminiTesting = false;
+      var res = r || { ok: false, error: '응답이 없어요' };
+      S.geminiTest = res;
+      var b2 = $('btn-test-gemini');
+      if (b2) { b2.disabled = false; b2.textContent = 'Gemini 연결 테스트'; }
+      if (S.sheetOpen === 'settings' && $('gemini-test-result')) renderGeminiTestResult(res);
+    }, function (err) {
+      S.geminiTesting = false;
+      S.geminiTest = { ok: false, error: String(err || '테스트에 실패했어요') };
+      var b2 = $('btn-test-gemini');
+      if (b2) { b2.disabled = false; b2.textContent = 'Gemini 연결 테스트'; }
+      if (S.sheetOpen === 'settings' && $('gemini-test-result')) renderGeminiTestResult(S.geminiTest);
+    });
   }
 
   function fontLabel(level) {
@@ -1512,6 +1567,7 @@
     if (t.closest('#btn-get-update')) { call('openExternalUrl', updateDownloadUrl()); return; }
     if (t.closest('#btn-widget-settings')) { call('openWidgetSettings'); return; }
     if (t.closest('#btn-key-settings')) { call('openKeySettings'); return; }
+    if (t.closest('#btn-test-gemini')) { runGeminiTest(); return; }
     var seg = t.closest('#seg-theme button');
     if (seg) { saveSettings({ darkMode: seg.getAttribute('data-v') }); return; }
     var segTab = t.closest('#seg-tab button');
@@ -1656,7 +1712,7 @@
         return call('getAppInfo').then(function (info) {
           if (info && info.ok) {
             S.appInfo = info;
-            $('footer').textContent = '광고 없음 · Google Trends · Signal · Nate · Naver News · v' + (info.versionName || '2.0.1') + ' · ' + WEB_UI_VERSION;
+            $('footer').textContent = '광고 없음 · 시그널 · 네이트 · Naver News · Google Trends 교차검증 · v' + (info.versionName || '2.0.2') + ' · ' + WEB_UI_VERSION;
             if (info.update && info.update.checkedAt) {
               S.update.result = info.update.ok ? info.update : null;
               S.update.checkedAt = info.update.checkedAt;
@@ -1720,10 +1776,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.1', versionCode: 13, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.2', versionCode: 14, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.1', latestVersion: '2.0.1',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.1/silgum-widget-v2.0.1.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.2', latestVersion: '2.0.2',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.2/silgum-widget-v2.0.2.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
@@ -1795,6 +1851,7 @@
       if (method === 'checkUpdate') return this.appInfo().update;
       if (method === 'openExternalUrl') { try { window.open(args[0], '_blank', 'noopener'); } catch (e) {} return { ok: true }; }
       if (method === 'openKeySettings') { toast('앱(APK)에서만 키를 설정할 수 있어요.'); return { ok: true }; }
+      if (method === 'testGemini') return { ok: false, httpCode: 0, model: '', error: '앱(APK)에서만 Gemini 연결 테스트를 할 수 있어요.' };
       if (method === 'openWidgetSettings') { toast('앱(APK)에서만 위젯 설정을 열 수 있어요.'); return { ok: true }; }
       if (method === 'getLaunchKeyword') return { ok: true, keyword: '', scope: '', country: '' };
       if (method === 'translateKeyword') return { ok: true, text: args[0], from: args[2] || 'en', to: 'ko' };
