@@ -1,4 +1,4 @@
-/* 실검위젯 웹 UI (web-2.0.5) — 갤럭시 Z 폴드 접힘/펼침 · S26U 등 모바일 반응형, 다크/라이트 */
+/* 실검위젯 웹 UI (web-2.0.6) — 갤럭시 Z 폴드 접힘/펼침 · S26U 등 모바일 반응형, 다크/라이트 */
 :root {
   color-scheme: light;
   --bg: #F5F7FB;
@@ -37,6 +37,16 @@
   --badge-news-bg: #E0F2FE;   --badge-news-text: #0369A1;
   --photo-cap-bg: rgba(0, 0, 0, .6);
   --ripple: rgba(128, 128, 128, .22);
+  /* v2.0.6 – 카테고리 배지 틴트(라이트: 본문 대비 5.1:1 이상, 소스 배지와 다른 차분한 색조) */
+  --cat-politics-bg: #E8ECF7; --cat-politics-fg: #31456B;
+  --cat-sports-bg: #FDF0DF; --cat-sports-fg: #95470A;
+  --cat-ent-bg: #FBE8F1; --cat-ent-fg: #96275F;
+  --cat-society-bg: #ECEFF4; --cat-society-fg: #475569;
+  --cat-economy-bg: #F6F0D2; --cat-economy-fg: #665200;
+  --cat-tech-bg: #DFF2F1; --cat-tech-fg: #0A6367;
+  --cat-world-bg: #EBE8F8; --cat-world-fg: #47368C;
+  --cat-life-bg: #EAF3DC; --cat-life-fg: #3C5F16;
+  --cat-etc-bg: #ECEEF2; --cat-etc-fg: #5B6472;
 }
 
 html[data-theme="dark"] {
@@ -77,6 +87,16 @@ html[data-theme="dark"] {
   --badge-news-bg: #173247;   --badge-news-text: #7DD3FC;
   --photo-cap-bg: rgba(0, 0, 0, .68);
   --ripple: rgba(255, 255, 255, .16);
+  /* v2.0.6 – 카테고리 배지 틴트(다크: 본문 대비 7.3:1 이상) */
+  --cat-politics-bg: #232C46; --cat-politics-fg: #B6C4EA;
+  --cat-sports-bg: #3B2713; --cat-sports-fg: #F6B871;
+  --cat-ent-bg: #3A1D2E; --cat-ent-fg: #F29BC6;
+  --cat-society-bg: #29313D; --cat-society-fg: #C7D1DE;
+  --cat-economy-bg: #383112; --cat-economy-fg: #F0D479;
+  --cat-tech-bg: #113236; --cat-tech-fg: #7CD4D6;
+  --cat-world-bg: #2A244C; --cat-world-fg: #BFB3F2;
+  --cat-life-bg: #243214; --cat-life-fg: #B5D987;
+  --cat-etc-bg: #2A2F3A; --cat-etc-fg: #C9D2DD;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -169,6 +189,48 @@ button { font-family: inherit; color: inherit; background: none; border: none; p
 }
 .tab.selected { background: var(--accent); color: var(--accent-on); font-weight: 700; }
 
+/* ---------- v2.0.6 category filter bar (국내/해외 탭 바로 아래) ---------- */
+.cat-bar { margin: 6px 16px 0; }
+.cat-scroll {
+  display: flex; align-items: center; gap: 5px;
+  overflow-x: auto; overflow-y: hidden;
+  padding: 1px 0 2px;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+.cat-scroll::-webkit-scrollbar { display: none; }
+.cat-tab {
+  flex: none; display: inline-flex; align-items: center; gap: 4px;
+  height: 27px; padding: 0 10px;
+  border-radius: 100px;
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  color: var(--text-sub);
+  font-size: 11.5px; font-weight: 600; white-space: nowrap; line-height: 1;
+  transition: background-color .12s, color .12s, border-color .12s;
+}
+.cat-tab .cat-tab-count { font-size: 10px; font-weight: 700; opacity: .72; }
+.cat-tab.selected { background: var(--accent); border-color: var(--accent); color: var(--accent-on); font-weight: 700; }
+.cat-tab.selected .cat-tab-count { opacity: .9; }
+.cat-tab:active { filter: brightness(.96); }
+
+/* ---------- v2.0.6 category pill badge (제목 옆·상세 메타 줄) ---------- */
+.cat-badge {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  height: 18px; padding: 0 6px;
+  border-radius: 100px;
+  font-size: 10px; font-weight: 700; letter-spacing: -.1px; line-height: 1; white-space: nowrap;
+  background: var(--cat-etc-bg); color: var(--cat-etc-fg);
+}
+.cat-badge.cat-politics { background: var(--cat-politics-bg); color: var(--cat-politics-fg); }
+.cat-badge.cat-sports { background: var(--cat-sports-bg); color: var(--cat-sports-fg); }
+.cat-badge.cat-ent { background: var(--cat-ent-bg); color: var(--cat-ent-fg); }
+.cat-badge.cat-society { background: var(--cat-society-bg); color: var(--cat-society-fg); }
+.cat-badge.cat-economy { background: var(--cat-economy-bg); color: var(--cat-economy-fg); }
+.cat-badge.cat-tech { background: var(--cat-tech-bg); color: var(--cat-tech-fg); }
+.cat-badge.cat-world { background: var(--cat-world-bg); color: var(--cat-world-fg); }
+.cat-badge.cat-life { background: var(--cat-life-bg); color: var(--cat-life-fg); }
+.cat-badge.cat-etc { background: var(--cat-etc-bg); color: var(--cat-etc-fg); }
+
 /* ---------- overseas chips ---------- */
 .chips-row {
   display: flex; align-items: center;
@@ -237,6 +299,9 @@ button { font-family: inherit; color: inherit; background: none; border: none; p
 }
 .rank.top { color: var(--rank-top); }
 .row-mid { flex: 1; min-width: 0; margin-left: 6px; }
+.kw-line { display: flex; align-items: flex-start; gap: 6px; }
+.kw-line .kw { flex: 0 1 auto; min-width: 0; }
+.kw-line .cat-badge { margin-top: 2px; }
 .kw { font-size: 15.5px; font-weight: 700; line-height: 1.32; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .kw-summary { margin-top: 3px; font-size: 12px; color: var(--text-sub); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
@@ -259,9 +324,10 @@ button { font-family: inherit; color: inherit; background: none; border: none; p
 .row-card.overseas { display: block; padding: 12px; }
 .ov-top { display: flex; align-items: flex-start; gap: 0; }
 .ov-top .rank { width: 28px; }
-.ov-kw { flex: 1; min-width: 0; margin-left: 6px; font-size: 16.5px; font-weight: 700; line-height: 1.3; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ov-top .cat-badge { margin-top: 3px; margin-right: 6px; }
+.ov-kw { flex: 0 1 auto; min-width: 0; margin-left: 6px; font-size: 16.5px; font-weight: 700; line-height: 1.3; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .traffic {
-  flex: none; margin-left: 6px;
+  flex: none; margin-left: auto;
   padding: 3px 7px;
   border-radius: 7px;
   background: var(--accent-soft);
@@ -329,6 +395,7 @@ footer { margin-top: 18px; text-align: center; font-size: 10.5px; color: var(--t
 .close-btn { flex: none; width: 38px; height: 36px; border-radius: 16px; font-size: 17px; color: var(--text-sub); }
 .close-btn:active { background: var(--surface-alt); }
 .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding-top: 10px; font-size: 11px; color: var(--text-sub); }
+.meta-row .cat-badge { margin-right: 1px; }
 .meta-row .traffic { margin-left: 2px; font-size: 11px; }
 
 .trend-box { margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: var(--naver-soft); }
@@ -495,6 +562,7 @@ footer { margin-top: 18px; text-align: center; font-size: 10.5px; color: var(--t
 @media (min-width: 600px) {
   .content { padding-left: 20px; padding-right: 20px; }
   .tab-bar, .update-banner { margin-left: 20px; margin-right: 20px; }
+  .cat-bar { margin-left: 20px; margin-right: 20px; }
   .update-banner { width: calc(100% - 40px); }
   .sheet-card { border-radius: 24px 24px 0 0; padding-left: 28px; padding-right: 28px; }
 }
