@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F5F7FB" id="meta-theme">
+<title>실검위젯 · 광고 없는 실시간 검색어</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="app">
+  <div id="demo-banner" class="demo-banner" hidden>
+    <strong>미리보기 화면이에요.</strong> 실검위젯 앱(APK)에서 열면 실시간 검색어·요약·사진이 표시돼요.
+  </div>
+
+  <header class="app-header">
+    <div class="title-col">
+      <h1>실검위젯</h1>
+      <div id="subtitle" class="subtitle">광고 없는 실시간 검색어</div>
+    </div>
+    <button id="btn-settings" class="icon-btn" aria-label="설정" title="설정">⚙</button>
+    <button id="btn-refresh" class="icon-btn accent" aria-label="새로고침" title="새로고침">↻</button>
+  </header>
+
+  <button id="update-banner" class="update-banner" hidden></button>
+
+  <div class="tab-bar" role="tablist" aria-label="탭">
+    <button id="tab-domestic" class="tab" role="tab" data-tab="domestic">국내</button>
+    <button id="tab-overseas" class="tab" role="tab" data-tab="overseas">해외</button>
+  </div>
+
+  <div id="chips-row" class="chips-row" hidden>
+    <div id="geo-chips" class="chips-scroll"></div>
+    <button id="btn-orig-toggle" class="pill-toggle">원문 보기</button>
+  </div>
+
+  <main id="content" class="content">
+    <div id="status-line" class="status-line" hidden></div>
+    <div class="section-row">
+      <h2 id="section-title">실시간 통합 TOP 20</h2>
+      <span id="section-right"></span>
+    </div>
+    <div id="rows"></div>
+    <div id="empty" class="empty" hidden></div>
+    <section id="naver-section" hidden>
+      <div class="section-row naver-head">
+        <h2 id="naver-title">네이버 많이 본 뉴스 TOP 10</h2>
+        <span class="muted">네이버 뉴스</span>
+      </div>
+      <div id="naver-rows"></div>
+    </section>
+    <footer id="footer">광고 없음 · Google Trends · Signal · Nate · Naver News · v2.0.0</footer>
+  </main>
+</div>
+
+<div id="scrim" class="scrim" hidden></div>
+
+<section id="detail-sheet" class="sheet" aria-hidden="true" aria-label="키워드 상세"></section>
+<section id="settings-sheet" class="sheet" aria-hidden="true" aria-label="설정"></section>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="./app.js" defer></script>
+</body>
+</html>
