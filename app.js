@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.6)
+/* 실검위젯 웹 UI (web-2.0.7)
+ * - v2.0.7: 상세 AI 요약 도착 후 '기타' 항목 자동 재분류(배지·필터 카운트 즉시 갱신) + 해외 문맥 번역 제목(koTitles, shooting→총격 사건)
  * - v2.0.6: 항목 제목 옆 카테고리 pill 배지 + 국내/해외 탭 바로 아래 카테고리 필터 탭 바(전체 + 개수)
  * - v2.0.5: 상세 모달에 `상세 내용 분석` 버튼·심층 분석 카드 추가(여러 기사 취합 → AI 상세 분석/기사 취합 폴백, 상세 분석 복사·접기)
  * - v2.0.4: 국내 TOP 실제 개수 표시 · 네이버 많이 본 뉴스 순위 1..N 고유 표시 · Gemini 연결 테스트 버튼 · 소스 안내(구글 교차검증/한글 전용) 문구
@@ -10,7 +11,7 @@
  *     getTrends(reqId, scope, source, force)
  *     getKeywordDetail(reqId, keyword, scope, country, sourceUrl, extraJson)  → 사진은 __silgumPhoto(reqId, json|null)
  *     fetchDeepAnalysis(reqId, keyword, scope, country, sourceUrl, extraJson)  → 상세 내용 분석(심층 분석)
- *     classifyKeywords(reqId, itemsJson, scope, geo)  → { ok, source, categories:{ 키워드: 카테고리 } }
+ *     classifyKeywords(reqId, itemsJson, scope, geo)  → { ok, source, categories:{ 키워드: 카테고리 }, koTitles:{ 키워드: 한국어 제목 } (해외) }
  *     translateKeyword(reqId, text, from, to)
  *     getSettings(reqId) / saveSettings(reqId, json) / testGemini(reqId)
  *     getAppInfo(reqId) / checkUpdate(reqId, force) / openExternalUrl(reqId, url)
@@ -19,7 +20,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.6';
+  var WEB_UI_VERSION = 'web-2.0.7';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -461,29 +462,122 @@
       if (it.news && it.news.length) {
         it.news.forEach(function (n) {
           if (titles.length >= 3 || !n) return;
-          var t = n.koTitle || n.title || '';
+          // v2.0.7 – 원문 제목(문맥 번역용)과 한글 제목(분류용)을 함께 넘긴다.
+          var raw = n.title || '';
+          var ko = n.koTitle || '';
+          var t = (raw && ko && raw !== ko) ? (raw + ' / ' + ko) : (raw || ko);
           if (t) titles.push(String(t));
         });
       }
-      return { keyword: it.keyword, koTitle: it.koTitle || '', summary: it.summary || '', titles: titles };
+      return { keyword: it.keyword, koTitle: it.koTitle || '', summary: it.summary || '', titles: titles, lang: it.lang || '' };
     });
     batch.forEach(function (it) { tried[it.keyword] = true; });
     call('classifyKeywords', JSON.stringify(payload), scope === 'overseas' ? 'overseas' : 'domestic', scope === 'overseas' ? (geo || S.geo) : '')
       .then(function (res) {
         S.catLoading[key] = false;
         var cats = res && res.ok && res.categories ? res.categories : null;
+        var kos = res && res.ok && res.koTitles ? res.koTitles : null;
         if (cats) {
           Object.keys(cats).forEach(function (kw) {
             var c = normalizeCat(cats[kw]);
             if (c) S.cats[key][kw] = c;
           });
-          if (S.tab === scope && (scope !== 'overseas' || S.geo === (geo || S.geo))) rerenderCurrent();
         }
+        if (scope === 'overseas' && kos) applyOverseasKoTitles(geo, kos);
+        if (cats && S.tab === scope && (scope !== 'overseas' || S.geo === (geo || S.geo))) rerenderCurrent();
         if (S.catAgain[key]) {
           S.catAgain[key] = false;
           ensureCategories(scope, geo);
         }
       }, function () { S.catLoading[key] = false; });
+  }
+
+  /** v2.0.7 – 해외 목록에 문맥 번역 제목(koTitles)을 반영하고, 열린 상세 제목도 맞춘다. */
+  function applyOverseasKoTitles(geo, kos) {
+    if (!kos) return;
+    var g = geo || S.geo;
+    var r = S.overseas[g];
+    if (!r || !r.items) return;
+    r.items.forEach(function (it) {
+      if (!it || !it.keyword) return;
+      var ko = kos[it.keyword];
+      if (typeof ko === 'string' && ko.trim()) it.koTitle = ko.trim();
+    });
+    var st = S.detail;
+    if (st && st.scope === 'overseas' && (st.country || S.geo) === g && st.keyword) {
+      var ko2 = kos[st.keyword];
+      if (typeof ko2 === 'string' && ko2.trim()) {
+        if (st.item) st.item.koTitle = ko2.trim();
+        if (st.detail) st.detail.koTitle = ko2.trim();
+        renderDetailShell();
+      }
+    }
+  }
+
+  /**
+   * v2.0.7 – 상세 AI 요약이 도착하면 카테고리가 '기타'이거나 비어 있는 항목을
+   * 이제 확보된 요약 본문 + 기사 제목 맥락으로 다시 분류해 상세 헤더·뒤쪽 목록 배지·필터 카운트를 즉시 갱신한다.
+   */
+  function maybeUpgradeCategoryFromDetail(state) {
+    if (!state || !state.detail || !state.detail.ok) return;
+    var scope = state.scope === 'overseas' ? 'overseas' : 'domestic';
+    var geo = scope === 'overseas' ? (state.country || S.geo) : '';
+    var key = catsKey(scope, geo);
+    var kw = state.keyword;
+    if (!kw) return;
+    var cur = catOf(scope, geo, kw);
+    if (cur && cur !== '기타') return;
+    if (state.catUpgrading) return;
+    var d = state.detail;
+    var summary = d.summaryPlain || d.summaryKo || '';
+    if (summary.length > 900) summary = summary.substring(0, 900);
+    var titles = [];
+    ['rssNews', 'apiNews'].forEach(function (name) {
+      var list = d[name] || [];
+      list.forEach(function (n) {
+        if (!n || titles.length >= 3) return;
+        var raw = n.title || '';
+        var ko = n.koTitle || '';
+        var t = (raw && ko && raw !== ko) ? (raw + ' / ' + ko) : (raw || ko);
+        if (t) titles.push(t);
+      });
+    });
+    if (!summary && !titles.length) return;
+    state.catUpgrading = true;
+    var payload = [{
+      keyword: kw,
+      koTitle: d.koTitle || (state.item && state.item.koTitle) || '',
+      summary: summary,
+      titles: titles,
+      lang: d.lang || (state.item && state.item.lang) || '',
+      force: true
+    }];
+    call('classifyKeywords', JSON.stringify(payload), scope, scope === 'overseas' ? geo : '')
+      .then(function (res) {
+        state.catUpgrading = false;
+        if (!res || !res.ok) return;
+        var newCat = res.categories ? normalizeCat(res.categories[kw]) : '';
+        var changed = false;
+        if (newCat && newCat !== '기타') {
+          if (!S.cats[key]) S.cats[key] = {};
+          if (S.cats[key][kw] !== newCat) { S.cats[key][kw] = newCat; changed = true; }
+          if (S.catTried[key]) S.catTried[key][kw] = true;
+        }
+        if (scope === 'overseas' && res.koTitles && typeof res.koTitles[kw] === 'string' && res.koTitles[kw].trim()) {
+          var ko = res.koTitles[kw].trim();
+          var r = S.overseas[geo];
+          if (r && r.items) r.items.forEach(function (it) { if (it && it.keyword === kw) it.koTitle = ko; });
+          if (state.item) state.item.koTitle = ko;
+          if (state.detail) state.detail.koTitle = ko;
+          changed = true;
+        }
+        if (changed) {
+          // 뒤쪽 목록 행 배지·필터 바 카운트 즉시 갱신
+          if (S.tab === scope && (scope !== 'overseas' || S.geo === geo)) rerenderCurrent();
+          // 열려 있는 상세 헤더 배지·제목 갱신
+          if (S.detail && S.detail.id === state.id) renderDetail();
+        }
+      }, function () { state.catUpgrading = false; });
   }
 
   function renderSkeleton() {
@@ -765,6 +859,7 @@
         }
         state.detail = res;
         renderDetail();
+        maybeUpgradeCategoryFromDetail(state);
       });
   }
 
@@ -2034,7 +2129,7 @@
         return call('getAppInfo').then(function (info) {
           if (info && info.ok) {
             S.appInfo = info;
-            $('footer').textContent = '광고 없음 · 시그널 · 네이트 · Naver News · Google Trends 교차검증 · v' + (info.versionName || '2.0.4') + ' · ' + WEB_UI_VERSION;
+            $('footer').textContent = '광고 없음 · 시그널 · 네이트 · Naver News · Google Trends 교차검증 · v' + (info.versionName || '2.0.5') + ' · ' + WEB_UI_VERSION;
             if (info.update && info.update.checkedAt) {
               S.update.result = info.update.ok ? info.update : null;
               S.update.checkedAt = info.update.checkedAt;
@@ -2088,7 +2183,7 @@
     '진도 선박 충돌 사고': '사회', '오현규 시즌 9호골 폭발!': '스포츠', '서인영, 오늘 재혼식 진행': '연예', '임혜인': '연예',
     '시흥 공장 화재': '사회', '김정은 백두산 기념촬영': '국제', '프로야구 자유계약': '스포츠', '연말정산 미리보기': '경제',
     '크리스마스 연휴 날씨': '생활', '대학 정시 원서접수': '사회',
-    'coach': '경제', 'weather forecast': '생활', 'norad santa tracker': '생활', 'nba christmas games': '스포츠', 'boxing day deals': '경제',
+    'coach': '경제', 'weather forecast': '생활', 'norad santa tracker': '생활', 'nba christmas games': '스포츠', 'boxing day deals': '경제', 'shooting': '사회',
     '大泉洋': '연예', '年末年始 天気': '생활', '高校サッカー': '스포츠', '名探偵コナン': '연예',
     'boxing day sales': '경제', 'premier league fixtures': '스포츠'
   };
@@ -2106,10 +2201,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.4', versionCode: 16, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.5', versionCode: 17, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.4', latestVersion: '2.0.4',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.4/silgum-widget-v2.0.4.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.5', latestVersion: '2.0.5',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.5/silgum-widget-v2.0.5.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
@@ -2149,7 +2244,8 @@
           { en: 'weather forecast', ko: '날씨 예보', traffic: '2000+', news: [['Winter storm warning issued for Midwest', '중서부에 겨울 폭풍 경보 발령', 'NWS · 1시간 전', 'https://example.com/us-news-2']] },
           { en: 'norad santa tracker', ko: '노라드 산타 추적기', traffic: '2000+', news: [["Where's Santa? NORAD tracks his route", '산타는 어디쯤? 노라드가 이동 경로 추적', 'CNN · 30분 전', 'https://example.com/us-news-3']] },
           { en: 'nba christmas games', ko: 'NBA 크리스마스 경기', traffic: '1000+', news: [['Christmas Day NBA schedule and scores', '크리스마스 NBA 일정과 점수', 'ESPN · 1시간 전', 'https://example.com/us-news-4']] },
-          { en: 'boxing day deals', ko: '박싱데이 할인', traffic: '500+', news: [['Boxing Day sales kick off across the country', '박싱데이 세일 전국에서 시작', 'Reuters · 40분 전', 'https://example.com/us-news-5']] }
+          { en: 'boxing day deals', ko: '박싱데이 할인', traffic: '500+', news: [['Boxing Day sales kick off across the country', '박싱데이 세일 전국에서 시작', 'Reuters · 40분 전', 'https://example.com/us-news-5']] },
+          { en: 'shooting', ko: '촬영', traffic: '500+', news: [['Waffle House shooting leaves 1 dead, police respond', '와플 하우스 총격 사건으로 1명 사망, 경찰 출동', 'AP · 1시간 전', 'https://example.com/us-news-6']] }
         ]),
         JP: mk('JP', [
           { en: '大泉洋', ko: '오이즈미 요', traffic: '1000+', news: [['大泉洋×松田龍平の名コンビが帰ってくる', '오이즈미 요×마쓰다 류헤이의 명콤비가 돌아온다', 'ORICON · 2시간 전', 'https://example.com/jp-news-1']] },
@@ -2199,12 +2295,18 @@
         var arr = [];
         try { arr = JSON.parse(args[0] || '[]'); } catch (e) { arr = []; }
         var cats = {};
+        var kts = {};
+        var ov = args[1] === 'overseas';
         (arr || []).forEach(function (it) {
           var k = it && it.keyword ? String(it.keyword) : '';
           if (!k) return;
           cats[k] = DEMO_CATS[k] || '기타';
+          // v2.0.7 – 해외 문맥 번역 제목 데모(무문맥 오역 'shooting' → '촬영' 대신 문맥 제목)
+          if (ov && k === 'shooting') kts[k] = '총격 사건';
         });
-        return { ok: true, source: 'rule', categories: cats };
+        var res = { ok: true, source: 'rule', categories: cats };
+        if (ov) res.koTitles = kts;
+        return res;
       }
       if (method === 'fetchDeepAnalysis') {
         return this.deep(args[0] || '', args[1] || 'domestic', args[2] || '', args[3] || '', args[4] || '{}');
