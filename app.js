@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.0)
+/* 실검위젯 웹 UI (web-2.0.1)
+ * - v2.0.1: 요약 품질 후처리(기자 서명·클로징 문구 제거, 사건 문장 리드 재정렬, 무관 토픽 문장 제거)
  * - 실검위젯 v2.0.0 하이브리드 셸의 WebView 안에서 네이티브 브릿지(window.SilgumBridge)와 통신한다.
  * - 브릿지가 없는 일반 브라우저에서는 안내 배너와 함께 데모 데이터로 화면을 미리 보여 준다.
  * - 네이티브 브릿지 계약(모두 비동기, 결과는 window.__silgumResolve(reqId, jsonString)):
@@ -12,7 +13,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.0';
+  var WEB_UI_VERSION = 'web-2.0.1';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -635,8 +636,10 @@
     var orig = st.showOriginal;
     var h = '';
 
-    // ✨ 핵심 요약
-    var sumText = orig ? (d.summaryOrig || d.summaryKo || '') : (d.summaryKo || '');
+    // ✨ 핵심 요약 (네이티브가 내려준 텍스트를 화면에 그리기 직전에 품질 후처리)
+    var sumRaw = orig ? (d.summaryOrig || d.summaryKo || '') : (d.summaryKo || '');
+    var sumKeyword = st.keyword || d.keyword || it.keyword || '';
+    var sumText = sumProcessSummary(sumRaw, sumKeyword);
     var tag = d.summaryTag || (sumText ? '뉴스 정리' : '');
     h += '<div class="summary-card">' +
       '<div class="summary-head"><span class="summary-icon">✨</span><span class="summary-title">핵심 요약</span>' +
@@ -689,6 +692,309 @@
       }
     }
     return out || '<div class="sum-empty">요약할 내용이 아직 없어요.</div>';
+  }
+
+  // ---------------------------------------------------------------- 요약 품질 후처리 (web-2.0.1)
+  // 네이티브(KeySummary/Gemini)가 내려준 요약을 화면에 그리기 직전에 한 번 더 다듬는다.
+  //  1) 기자 서명·방송사 클로징·저작권/구독/제보/AI 안내 문구 제거
+  //  2) 사건·발생 문장(누가·언제·어디서·무슨 일)을 맨 앞 '핵심 요약' 리드로, 후속·전망 문장은 뒤로
+  //  3) 키워드의 흔한 단어(성탄절·오늘·진행·공개 …) 하나만 겹친 다른 주제 문장 제거
+  function sumToSet(arr) { var o = {}; for (var i = 0; i < arr.length; i++) o[arr[i]] = true; return o; }
+
+  var SUM_STOP = sumToSet(['같은', '이런', '그런', '저런', '대한', '관련', '이슈', '실검', '뉴스', '최신', '속보', '단독', '종합', '기자', '사진', '영상',
+    '경우', '때문', '이번', '지금', '현재', '것으로', '있는', '없는', '하는', '되는', '한다', '된다', '이다', '아니다', '위해',
+    '대해', '그리고', '하지만', '그러나', '또는', '모든', '여러', '다시', '매우', '정말', '이날', '이후', '오늘', '어제',
+    '내일', '모레', '올해', '내년', '작년', '최근', '요즘', '밝혔다', '전했다', '따라', '통해', '의해', '부터', '까지',
+    '에서', '에게', '으로', '라고', '다고', '으며', '하며', '있어', '있다', '없다', '했다', '됐다', '한', '두', '세', '네',
+    '당시', '가운데', '약', '총', '각', '제', '그']);
+
+  /** 키워드 토큰으로 쓰지 않는 흔한 단어 – 하나만 겹쳐서는 주제가 같다고 보지 않는다. */
+  var SUM_WEAK = sumToSet(['성탄절', '크리스마스', '산타', '연말', '연초', '새해', '신년', '설날', '추석', '명절', '주말', '휴일', '연휴',
+    '오늘', '어제', '내일', '모레', '올해', '내년', '작년', '이번', '최근', '요즘', '현재', '지금', '오전', '오후', '아침', '점심',
+    '저녁', '밤', '낮', '날씨', '기온', '한파', '폭염', '더위', '추위', '미세먼지', '진행', '논란', '공개', '발표', '소식', '사건',
+    '사고', '문제', '상황', '반응', '관심', '화제', '인기', '순위', '정리', '브리핑', '업데이트', '이야기', '사연', '근황', '화보',
+    '인터뷰', '모음']);
+
+  var SUM_PARTICLES = ['에서는', '에게서', '으로는', '까지는', '부터는', '에서', '에게', '한테', '으로', '까지', '부터', '보다',
+    '처럼', '같이', '밖에', '마저', '조차', '은', '는', '이', '가', '을', '를', '에', '의', '와', '과', '도', '만', '로'];
+
+  /** 사건 도메인 – 같은 사건을 다른 낱말로 쓴 문장(불이 나 ↔ 화재, 숨졌다 ↔ 사망)을 이어 준다. */
+  var SUM_DOMAINS = [
+    { tag: 'fire', cues: ['화재', '불길', '불이', '불을', '불은', '불도', '불에', '불에서', '발화', '방화', '진화', '소화', '연기', '화상', '화염', '불탄', '불타'] },
+    { tag: 'death', cues: ['사망', '숨지', '숨졌', '숨진', '숨져', '숨질', '별세', '타계', '목숨', '희생', '사망자'] },
+    { tag: 'injury', cues: ['부상', '다치', '다쳤', '중상', '경상', '골절'] },
+    { tag: 'law', cues: ['경찰', '해경', '수사', '검찰', '구속', '체포', '영장', '혐의', '기소', '송치', '감식', '재판', '선고', '처벌', '수배', '조사'] },
+    { tag: 'accident', cues: ['사고', '충돌', '추락', '전복', '전도', '폭발', '붕괴', '침몰', '침수', '급발진', '끼임'] },
+    { tag: 'disaster', cues: ['지진', '태풍', '호우', '폭우', '대설', '산불', '홍수', '화산'] },
+    { tag: 'crime', cues: ['마약', '음주운전', '폭행', '살인', '절도', '사기', '성범죄', '불법', '유죄', '무죄'] },
+    { tag: 'politics', cues: ['대통령', '정부', '국회', '총리', '장관', '법안', '탄핵', '여당', '야당', '선거', '의원'] },
+    { tag: 'world', cues: ['러시아', '우크라이나', '중국', '일본', '미국', '휴전', '전쟁', '분쟁', '정상회담', '외교', '이스라엘', '하마스', '유럽', '중동'] },
+    { tag: 'economy', cues: ['주가', '증시', '환율', '금리', '물가', '수출', '수입', '실적', '영업이익', '매출', '부동산', '집값'] },
+    { tag: 'biz', cues: ['발표', '공개', '체결', '계약', '인수', '합병', '출시', '출범', '투자', '유치', '수주'] },
+    { tag: 'showbiz', cues: ['결혼', '재혼', '열애', '이혼', '컴백', '앨범', '드라마', '영화', '배우', '가수', '예능'] },
+    { tag: 'sports', cues: ['우승', '홈런', '승리', '패배', '선수', '감독', '리그', '대회', '메달'] }
+  ];
+
+  var SUM_REGIONS = ['서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종', '경기', '강원', '충북', '충남', '전북', '전남', '경북', '경남', '제주',
+    '수원', '성남', '용인', '고양', '부천', '안산', '안양', '시흥', '평택', '화성', '청주', '천안', '전주', '창원', '김해', '포항', '구미',
+    '원주', '춘천', '목포', '여수', '순천', '강릉', '아산', '익산', '군산', '파주', '김포', '의정부', '남양주', '하남', '광명', '안성', '오산',
+    '이천', '양주', '구리', '서산', '당진', '제천', '충주', '상주', '안동', '경주', '거제', '양산', '통영', '사천', '밀양', '나주', '광양',
+    '남원', '정읍', '속초', '삼척', '동해', '홍천', '장흥', '해남', '완도', '진도', '무안', '영암', '보성', '고흥', '담양', '곡성', '구례',
+    '화순', '함평', '영광', '신안', '강진', '순창', '고창', '부안', '임실', '진안', '무주', '장수', '남해', '하동', '산청', '함양', '거창',
+    '합천', '창녕', '의령', '함안', '고성', '양양', '인제', '평창', '정선', '영월', '태백', '보령', '논산', '계룡', '공주', '부여', '서천',
+    '청양', '예산', '태안', '괴산', '진천', '음성', '단양', '옥천', '영동', '증평'];
+
+  var SUM_TIME_RE = /(?:어제|오늘|그제|엊그제|방금|수일\s*전|며칠\s*전|\d{1,2}\s*월\s*\d{1,2}\s*일|\d{1,2}\s*일\s*(?:오전|오후|밤|새벽|아침|저녁|낮)|\d{1,2}\s*시(?:\s*\d{1,2}\s*분)?|지난\s*\d{1,2}\s*일|지난달|지난해|새벽|오전|오후)/;
+
+  var SUM_EVENT_VERB_RE = /(?:했다|됐다|났다|왔다|갔다|졌다|텄다|켰다|폈다|냈다|섰다|열렸다|터졌다|일어났다|발생했다|드러났다|밝혔다|전했다|나왔다|붙었다|늘었다|줄었다|멈췄다|사망했다|부상했다|체결했다|발표했다|공개했다|출시했다|우승했다|당선됐다|선정됐다|임명됐다|사임했다|구속됐다|체포됐다|기소했다|선고했다|확정됐다|결정됐다|의결됐다|통과됐다|개막했다|개최했다|취소됐다|중단됐다|재개됐다|인상했다|인하했다|돌파했다|기록했다)\.?$/;
+
+  /** 후속·전망 문장 – 리드로 올리지 않고 주요 내용 뒤쪽에 둔다. */
+  var SUM_FOLLOWUP_CUES = ['예정', '계획이다', '계획이라고', '확인 중', '확인하고 있다', '확인에 나설', '관계자는', '관계자에 따르면', '지켜봐야',
+    '전해졌다', '예상된다', '예상이다', '전망이다', '전망된다', '방침', '추진 중', '추진하고 있다', '이어질', '이어갈', '나설 것으로',
+    '할 것으로', '밝힐', '진행하고 있다', '진행 중', '파악하고 있다', '조사 중', '수사 중', '분석하고 있다', '점검 중', '점검할',
+    '될 것으로', '여전히', '확인될', '밝혀질', '드러날', '보인다'];
+
+  /** 구어체·미완성 어색한 종결 – 리드 후보에서 밀어낸다. */
+  var SUM_AWKWARD_CUES = ['현재까진', '지금까진', '있는데,', '는데,', '거고', '거다', '거니까', '잖아', '뭔가 ', '약간 ', '좀 ', '되게 ', '엄청 ', '그냥 ', '이런 ', '저런 ', '그런 '];
+
+  var SUM_BROADCASTERS = 'YTN|KBS|MBC|SBS|TV조선|채널A|MBN|JTBC|연합뉴스TV|연합뉴스|뉴시스|뉴스1|헤럴드경제|한국경제|매일경제|서울경제|문화일보|경향신문|한겨레|조선일보|동아일보|국민일보|세계일보|이데일리|아시아경제|파이낸셜뉴스|머니투데이|노컷뉴스|오마이뉴스|프레시안|스포츠조선|스포츠서울|일간스포츠|엑스포츠뉴스|OSEN|뉴스엔|스포츠동아|스포탈코리아|인터풋볼|경기일보|인천일보|부산일보|매일신문|영남일보|전북일보|광주일보|강원일보|제민일보|충청일보|중부일보|기호일보|경인일보|서울신문|뉴데일리|데일리안|미디어오늘|시사저널|주간조선|월간조선|SBS Biz|SBS비즈|YTN사이언스|KBS월드';
+  var SUM_BYLINE_RE = new RegExp('^(?:' + SUM_BROADCASTERS + ')\\s*(?:뉴스\\s*|TV\\s*)?[가-힣]{2,5}\\s*(?:기자|특파원|앵커|리포터|논설위원)?\\s*(?:이다|입니다|기자입니다|기자다|특파원입니다|앵커입니다|이었습니다|였습니다|였다)?\\s*[.!]?$');
+  var SUM_BYLINE_ALT = [
+    /^[가-힣]{2,5}\s*(?:기자|특파원|앵커|리포터|논설위원)\s*(?:입니다|이다|였습니다|였다|다)?\s*[.!]?$/,
+    /^[가-힣]{2,5}\s*(?:기자|특파원|앵커)\s*=\s*/,
+    new RegExp('^(?:' + SUM_BROADCASTERS + ')\\s*[가-힣]{2,5}\\s*(?:기자|특파원|앵커)\\s*=\\s*'),
+    /(?:기자|특파원|앵커|리포터|논설위원)\s*(?:입니다|이다|였습니다|였다)\s*[.!]?$/,
+    /[\[【][^\]】]{1,24}[=＝][^\]】]{1,24}[\]】]/,
+    /^(?:'|“|")?(?:YTN|KBS|MBC|SBS|JTBC)\s*(?:뉴스)?\s*(?:입니다|이다)[.!]?$/,
+    /^(?:이상입니다|이상\s+[가-힣A-Za-z]{1,8}\s*(?:였습니다|이었습니다|입니다))[.!]?$/
+  ];
+  var SUM_BYLINE_PREFIX_RE = /^(?:\[[^\]]{1,10}\]\s*)?(?:앵커|기자|리포터|캐스터|진행자)\s*[:：]/;
+  /** 주제와 이어지지 않는 문장에서 다른 주제(외국·외부 정세)를 가리키는 말. */
+  var SUM_FOREIGN_CUES = ['러시아', '우크라이나', '중국', '일본', '미국', '이스라엘', '하마스', '트럼프', '바이든', '나토', '대만', '중동', '유럽연합'];
+  var SUM_LABEL_RE = /^[\[【(][^\]】)]{1,20}[\]】)]\s*[.!]?$/;
+  var SUM_JUNK_WORDS = ['저작권', '무단전재', '무단 전재', '무단복제', '무단 복제', '재배포 금지', '재배포금지', 'ⓒ', '©',
+    '뉴스레터 구독', '구독하기', '구독 신청', '유튜브 구독', '채널 구독', '구독과 좋아요',
+    '제보는', '제보하기', '기사 제보', '제보 환영', '제보 및 문의', '제보·문의', '제보 채널',
+    '카카오톡 채널', '채널 추가', '텔레그램 채널', '친구 추가',
+    'AI 요약', 'AI가 요약', 'AI로 요약', 'AI가 작성', 'AI로 작성', 'AI가 생성', 'AI로 생성', '인공지능 요약', '자동 요약', '생성형 AI로',
+    '이 기사는 AI', '본 기사는 AI', '전해드렸습니다', '전해 드렸습니다', '전해드립니다', '전해 드립니다',
+    '▶', '☞', '기사 원문', '원문 보기', '원문보기', '앱에서 보기', '더 보기', '클릭하세요'];
+
+  function sumTokenize(s) {
+    var raw = String(s == null ? '' : s).toLowerCase().split(/[^0-9a-z가-힣]+/);
+    var out = [];
+    for (var i = 0; i < raw.length; i++) if (raw[i].length >= 2) out.push(raw[i]);
+    return out;
+  }
+  function sumStem(w) {
+    for (var i = 0; i < SUM_PARTICLES.length; i++) {
+      var p = SUM_PARTICLES[i];
+      if (w.length > p.length + 1 && w.slice(w.length - p.length) === p) return w.slice(0, w.length - p.length);
+    }
+    return w;
+  }
+  function sumKeywordInfo(keyword) {
+    var toks = sumTokenize(keyword);
+    var concrete = [], weak = [];
+    for (var i = 0; i < toks.length; i++) {
+      var w = toks[i];
+      if (/^[0-9]+$/.test(w)) continue;
+      if (SUM_WEAK[w]) { if (weak.indexOf(w) < 0) weak.push(w); continue; }
+      if (SUM_STOP[w]) continue;
+      if (concrete.indexOf(w) < 0) concrete.push(w);
+    }
+    return { concrete: concrete, weak: weak };
+  }
+  function sumHasWord(text, low, token) {
+    if (/^[0-9a-z]+$/.test(token)) return sumTokenize(text).indexOf(token) >= 0;
+    return low.indexOf(token) >= 0;
+  }
+  function sumDomainsOf(text) {
+    var low = String(text || '').toLowerCase();
+    var out = [];
+    for (var i = 0; i < SUM_DOMAINS.length; i++) {
+      var dm = SUM_DOMAINS[i];
+      for (var j = 0; j < dm.cues.length; j++) {
+        if (low.indexOf(dm.cues[j]) >= 0) { out.push(dm.tag); break; }
+      }
+    }
+    return out;
+  }
+  function sumHasPlace(text) {
+    for (var i = 0; i < SUM_REGIONS.length; i++) if (text.indexOf(SUM_REGIONS[i]) >= 0) return true;
+    return false;
+  }
+  function sumLooksTangential(b, anchorText) {
+    if (/^(?:한편|한편으로|그러면서|이와 별개로|이와 별도로|별개로|이와 관련 없이|관련 없이)\s*/.test(b.text)) return true;
+    for (var i = 0; i < SUM_FOREIGN_CUES.length; i++) {
+      var c = SUM_FOREIGN_CUES[i];
+      if (b.text.indexOf(c) >= 0 && anchorText.indexOf(c.toLowerCase()) < 0) return true;
+    }
+    return false;
+  }
+  function sumIsFollowup(text) {
+    for (var i = 0; i < SUM_FOLLOWUP_CUES.length; i++) if (text.indexOf(SUM_FOLLOWUP_CUES[i]) >= 0) return true;
+    return false;
+  }
+  function sumIsAwkward(text) {
+    for (var i = 0; i < SUM_AWKWARD_CUES.length; i++) if (text.indexOf(SUM_AWKWARD_CUES[i]) >= 0) return true;
+    return false;
+  }
+  function sumIsJunk(text) {
+    var t = String(text == null ? '' : text).trim();
+    if (!t) return true;
+    if (/^[•\-·▪◦]\s*/.test(t)) t = t.replace(/^[•\-·▪◦]\s*/, '').trim();
+    if (!t) return true;
+    if (SUM_LABEL_RE.test(t)) return true;
+    if (SUM_BYLINE_PREFIX_RE.test(t)) return true;
+    if (SUM_BYLINE_RE.test(t)) return true;
+    for (var i = 0; i < SUM_BYLINE_ALT.length; i++) if (SUM_BYLINE_ALT[i].test(t)) return true;
+    if (/^(?:자료\s?사진|자료\s?화면|사진\s*[=:：].{0,16}|영상\s*[=:：].{0,16}|그래픽\s*[=:：].{0,16}|출처\s*[=:：].{0,16})[.!]?$/.test(t)) return true;
+    if (t.toLowerCase().indexOf('copyright') >= 0) return true;
+    for (i = 0; i < SUM_JUNK_WORDS.length; i++) if (t.indexOf(SUM_JUNK_WORDS[i]) >= 0) return true;
+    if (/https?:\/\//i.test(t)) return true;
+    if (/[가-힣A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(t)) return true;
+    return false;
+  }
+  function sumTidy(text) {
+    var t = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+    t = t.replace(/현재까진/g, '현재까지는').replace(/지금까진/g, '지금까지는');
+    return t;
+  }
+  function sumAnalyzeBullet(b, kw) {
+    var low = b.text.toLowerCase();
+    b.concreteHits = 0; b.weakHits = 0;
+    var i;
+    for (i = 0; i < kw.concrete.length; i++) if (sumHasWord(b.text, low, kw.concrete[i])) b.concreteHits++;
+    for (i = 0; i < kw.weak.length; i++) if (sumHasWord(b.text, low, kw.weak[i])) b.weakHits++;
+    b.domains = sumDomainsOf(b.text);
+    var toks = sumTokenize(b.text);
+    var stems = [];
+    for (i = 0; i < toks.length; i++) {
+      var w = toks[i];
+      if (SUM_STOP[w] || /^[0-9]/.test(w)) continue;
+      var st = sumStem(w);
+      if (SUM_STOP[st] || SUM_WEAK[st] || /^[0-9]/.test(st)) continue;
+      if (st.length >= 2 && stems.indexOf(st) < 0) stems.push(st);
+    }
+    b.stems = stems;
+  }
+  function sumScoreBullet(b) {
+    var s = 0;
+    s += b.concreteHits * 4;
+    if (b.weakHits > 0) s += 1;
+    if (b.domains.length) s += 3;
+    if (SUM_TIME_RE.test(b.text)) s += 2;
+    if (sumHasPlace(b.text)) s += 2;
+    if (SUM_EVENT_VERB_RE.test(b.text)) s += 2;
+    if (b.followup) s -= 4;
+    if (b.awkward) s -= 2;
+    if (b.leadSection) s += 1;
+    return s;
+  }
+  function sumToPlain(marked) {
+    if (!marked) return '';
+    return String(marked)
+      .replace(/^#{1,4}\s*/gm, '')
+      .replace(/\*\*/g, '')
+      .replace(/^[•\-·]\s*/gm, '· ')
+      .replace(/\n{2,}/g, '\n').trim();
+  }
+
+  /**
+   * 네이티브 요약 텍스트를 다듬어 '## 핵심 요약 / ## 주요 내용 / ## 함께 나온 소식' 3섹션으로 다시 조립한다.
+   * 남길 문장이 하나도 없으면 빈 문자열.
+   */
+  function sumProcessSummary(raw, keyword) {
+    var text = raw == null ? '' : String(raw).trim();
+    if (!text) return '';
+    var lines = text.split('\n');
+    var items = [];
+    var section = '';
+    var order = 0;
+    var seen = {};
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      if (line.charAt(0) === '#') {
+        section = line.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim();
+        continue;
+      }
+      var body = line.replace(/^[•\-·▪◦]\s*/, '').trim();
+      if (sumIsJunk(body)) continue;
+      body = sumTidy(body);
+      if (!body) continue;
+      var ded = body.replace(/[\s\*•\-·.,!?"'“”‘’()\[\]]/g, '').toLowerCase();
+      if (seen[ded]) continue;
+      seen[ded] = true;
+      items.push({ text: body, section: section, order: order++, leadSection: section === '핵심 요약' });
+    }
+    if (!items.length) return '';
+
+    var kw = sumKeywordInfo(keyword);
+    for (i = 0; i < items.length; i++) sumAnalyzeBullet(items[i], kw);
+
+    // 3) 다른 주제 문장 제거 – 키워드의 흔한 단어 하나만 겹치고, 주제 핵심 문장과 이어지지 않는 문장
+    var anchors = [];
+    for (i = 0; i < items.length; i++) if (items[i].concreteHits > 0) anchors.push(items[i]);
+    if (kw.concrete.length && anchors.length) {
+      var anchorText = String(keyword || '').toLowerCase();
+      var anchorDomains = {};
+      for (i = 0; i < anchors.length; i++) {
+        anchorText += ' ' + anchors[i].text.toLowerCase();
+        for (var d = 0; d < anchors[i].domains.length; d++) anchorDomains[anchors[i].domains[d]] = true;
+      }
+      var kept = [];
+      for (i = 0; i < items.length; i++) {
+        var b = items[i];
+        if (b.concreteHits > 0) { kept.push(b); continue; }
+        var linked = false;
+        for (var si = 0; si < b.stems.length; si++) if (anchorText.indexOf(b.stems[si]) >= 0) { linked = true; break; }
+        if (!linked) {
+          for (d = 0; d < b.domains.length; d++) if (anchorDomains[b.domains[d]]) { linked = true; break; }
+        }
+        if (linked) { kept.push(b); continue; }
+        if (b.weakHits > 0) continue; // 흔한 단어 하나만 겹친 다른 주제 문장
+        if (sumLooksTangential(b, anchorText)) continue; // '한편 …' 곁가지, 주제에 없는 외국 정세
+        kept.push(b);
+      }
+      items = kept;
+    }
+    if (!items.length) return '';
+
+    // 2) 재정렬 – 사건·발생 문장이 리드, 후속·전망 문장은 뒤로
+    for (i = 0; i < items.length; i++) {
+      var it = items[i];
+      it.followup = sumIsFollowup(it.text);
+      it.awkward = sumIsAwkward(it.text);
+      it.score = sumScoreBullet(it);
+      if (it.followup || it.awkward) it.bucket = 2;
+      else if (it.domains.length || SUM_EVENT_VERB_RE.test(it.text)) it.bucket = 0;
+      else it.bucket = 1;
+    }
+    function byScore(a, b2) { return (b2.score - a.score) || (a.order - b2.order); }
+    var bucket0 = [], bucket1 = [], bucket2 = [];
+    for (i = 0; i < items.length; i++) {
+      if (items[i].bucket === 0) bucket0.push(items[i]);
+      else if (items[i].bucket === 1) bucket1.push(items[i]);
+      else bucket2.push(items[i]);
+    }
+    bucket0.sort(byScore); bucket1.sort(byScore); bucket2.sort(byScore);
+    var ordered = bucket0.concat(bucket1, bucket2);
+    var lead = ordered.shift();
+    var leadText = lead.text;
+    if (leadText.indexOf('**') < 0) leadText = '**' + leadText + '**';
+    var out = '## 핵심 요약\n• ' + leadText;
+    if (ordered.length) {
+      var mainCount = Math.min(4, ordered.length);
+      out += '\n\n## 주요 내용';
+      for (i = 0; i < mainCount; i++) out += '\n• ' + ordered[i].text;
+      if (mainCount < ordered.length) {
+        out += '\n\n## 함께 나온 소식';
+        for (i = mainCount; i < ordered.length; i++) out += '\n• ' + ordered[i].text;
+      }
+    }
+    return out;
   }
 
   function newsRowHtml(n, showOrig) {
@@ -754,7 +1060,12 @@
     }
     if (t.closest('#btn-copy-summary')) {
       var st2 = S.detail;
-      if (st2 && st2.detail) copyText(st2.detail.summaryPlain || '');
+      if (st2 && st2.detail) {
+        var d2 = st2.detail;
+        var rawCopy = st2.showOriginal ? (d2.summaryOrig || d2.summaryKo || '') : (d2.summaryKo || '');
+        var kwCopy = st2.keyword || d2.keyword || (d2.item && d2.item.keyword) || '';
+        copyText(sumToPlain(sumProcessSummary(rawCopy, kwCopy)) || d2.summaryPlain || '');
+      }
       return;
     }
     var photo = t.closest('.photo-card');
@@ -1398,6 +1709,9 @@
       }
     };
   })();
+
+  // 테스트/디버그용: 요약 품질 후처리 결과를 직접 확인할 수 있게 노출
+  window.__silgumProcessSummary = function (raw, keyword) { return sumProcessSummary(raw, keyword); };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
