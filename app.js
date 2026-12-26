@@ -640,8 +640,10 @@
     var sumRaw = orig ? (d.summaryOrig || d.summaryKo || '') : (d.summaryKo || '');
     // 해외 항목은 원문 키워드(st.keyword)와 한글 제목(koTitle)을 함께 넘겨 "안야 테일러 조이" 같은
     // 번역 인명 토큰도 키워드로 인식하게 한다(중복 사실 판정에서 인명만 겹친 줄을 중복으로 보지 않기 위함).
-    var sumKeyword = [st.keyword || d.keyword || it.keyword || '', d.koTitle || ''].join(' ').trim();
+    var sumOrigKeyword = st.keyword || d.keyword || it.keyword || '';
+    var sumKeyword = [sumOrigKeyword, d.koTitle || ''].join(' ').trim();
     var sumText = sumProcessSummary(sumRaw, sumKeyword);
+    if (!orig && sumText) sumText = sumLocalizeNames(sumText, sumOrigKeyword, d.koTitle || '');
     var tag = d.summaryTag || (sumText ? '뉴스 정리' : '');
     h += '<div class="summary-card">' +
       '<div class="summary-head"><span class="summary-icon">✨</span><span class="summary-title">핵심 요약</span>' +
@@ -969,6 +971,35 @@
   }
 
   /**
+   * web-2.0.2 – 번역문 속에 영문 인명이 그대로 남은 경우(예: "Anya Taylor Joy가")
+   * 원문 키워드와 한글 키워드(koTitle)가 1:1일 때만 한글 표기로 바꾼다.
+   * "한글 이름(Original)" 괄호 병기는 중복이 되지 않게 괄호만 걷어 낸다.
+   */
+  function sumLocalizeNames(text, origKeyword, koTitle) {
+    if (!text) return text;
+    var orig = String(origKeyword || '').trim();
+    var ko = String(koTitle || '').trim();
+    if (!orig || !ko || orig.toLowerCase() === ko.toLowerCase()) return text;
+    if (!/[\uAC00-\uD7A3]/.test(ko) || /[\uAC00-\uD7A3]/.test(orig)) return text;
+    if (!/[A-Za-z]/.test(orig)) return text;
+    if (ko.toLowerCase().indexOf(orig.toLowerCase()) >= 0) return text;
+    var parts = orig.split(/[\s-]+/).filter(function (x) { return !!x; });
+    if (!parts.length) return text;
+    function escRe(x) { return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+    var pat = parts.map(escRe).join('[\\s-]+');
+    try {
+      var out = String(text);
+      var paren = new RegExp('([\\uAC00-\\uD7A3])\\s*[（(]\\s*' + pat + '\\s*[)）]', 'gi');
+      out = out.replace(paren, '$1');
+      var whole = new RegExp('(^|[^A-Za-z0-9])(' + pat + ')(?![A-Za-z0-9])', 'gi');
+      out = out.replace(whole, function (m, pre) { return pre + ko; });
+      return out;
+    } catch (e) {
+      return text;
+    }
+  }
+
+  /**
    * 네이티브 요약 텍스트를 다듬어 '## 핵심 요약 / ## 주요 내용 / ## 함께 나온 소식' 3섹션으로 다시 조립한다.
    * 남길 문장이 하나도 없으면 빈 문자열.
    */
@@ -1144,7 +1175,9 @@
         var rawCopy = st2.showOriginal ? (d2.summaryOrig || d2.summaryKo || '') : (d2.summaryKo || '');
         var kwCopy = st2.keyword || d2.keyword || (d2.item && d2.item.keyword) || '';
         var kwCopyAll = [kwCopy || '', d2.koTitle || ''].join(' ').trim();
-        copyText(sumToPlain(sumProcessSummary(rawCopy, kwCopyAll)) || d2.summaryPlain || '');
+        var processedCopy = sumProcessSummary(rawCopy, kwCopyAll);
+        if (!st2.showOriginal && processedCopy) processedCopy = sumLocalizeNames(processedCopy, kwCopy, d2.koTitle || '');
+        copyText(sumToPlain(processedCopy) || d2.summaryPlain || '');
       }
       return;
     }
