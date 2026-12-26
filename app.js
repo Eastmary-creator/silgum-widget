@@ -1,6 +1,6 @@
-/* 실검위젯 웹 UI (web-2.0.1)
+/* 실검위젯 웹 UI (web-2.0.2)
  * - v2.0.1: 요약 품질 후처리(기자 서명·클로징 문구 제거, 사건 문장 리드 재정렬, 무관 토픽 문장 제거)
- * - 실검위젯 v2.0.0 하이브리드 셸의 WebView 안에서 네이티브 브릿지(window.SilgumBridge)와 통신한다.
+ * - 실검위젯 v2.0.0~2.0.1 하이브리드 셸의 WebView 안에서 네이티브 브릿지(window.SilgumBridge)와 통신한다.
  * - 브릿지가 없는 일반 브라우저에서는 안내 배너와 함께 데모 데이터로 화면을 미리 보여 준다.
  * - 네이티브 브릿지 계약(모두 비동기, 결과는 window.__silgumResolve(reqId, jsonString)):
  *     getTrends(reqId, scope, source, force)
@@ -13,7 +13,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.1';
+  var WEB_UI_VERSION = 'web-2.0.2';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -638,7 +638,9 @@
 
     // ✨ 핵심 요약 (네이티브가 내려준 텍스트를 화면에 그리기 직전에 품질 후처리)
     var sumRaw = orig ? (d.summaryOrig || d.summaryKo || '') : (d.summaryKo || '');
-    var sumKeyword = st.keyword || d.keyword || it.keyword || '';
+    // 해외 항목은 원문 키워드(st.keyword)와 한글 제목(koTitle)을 함께 넘겨 "안야 테일러 조이" 같은
+    // 번역 인명 토큰도 키워드로 인식하게 한다(중복 사실 판정에서 인명만 겹친 줄을 중복으로 보지 않기 위함).
+    var sumKeyword = [st.keyword || d.keyword || it.keyword || '', d.koTitle || ''].join(' ').trim();
     var sumText = sumProcessSummary(sumRaw, sumKeyword);
     var tag = d.summaryTag || (sumText ? '뉴스 정리' : '');
     h += '<div class="summary-card">' +
@@ -901,6 +903,71 @@
       .replace(/\n{2,}/g, '\n').trim();
   }
 
+  function sumNormFacts(s) {
+    return String(s == null ? '' : s).toLowerCase().replace(/[^0-9a-z가-힣]/g, '');
+  }
+  function sumContentStems(b, kw) {
+    var out = [];
+    var keywordSet = {};
+    if (kw && kw.concrete) for (var ki = 0; ki < kw.concrete.length; ki++) keywordSet[kw.concrete[ki]] = true;
+    for (var i = 0; i < b.stems.length; i++) {
+      var st = b.stems[i];
+      if (keywordSet[st]) continue;
+      if (out.indexOf(st) < 0) out.push(st);
+    }
+    return out;
+  }
+  function sumBigrams(norm) {
+    var out = [];
+    for (var i = 0; i + 1 < norm.length; i++) {
+      var g = norm.slice(i, i + 2);
+      if (out.indexOf(g) < 0) out.push(g);
+    }
+    return out;
+  }
+  function sumBigramOverlap(na, nb) {
+    var ba = sumBigrams(na), bb = sumBigrams(nb);
+    if (!ba.length || !bb.length) return 0;
+    var inter = 0;
+    for (var i = 0; i < ba.length; i++) if (bb.indexOf(ba[i]) >= 0) inter++;
+    return inter / Math.min(ba.length, bb.length);
+  }
+  /**
+   * web-2.0.2 – 유사·중복 제목 줄 판정. 같은 인물·키워드의 다른 사실까지 합치지 않도록
+   * 키워드 토큰은 빼고 남은 내용 토큰/2글자 접두 비교로 '같은 사실의 다른 제목'만 고른다.
+   */
+  function sumSimilarFacts(a, b, kw) {
+    var na = sumNormFacts(a.text), nb = sumNormFacts(b.text);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    if (na.length >= 8 && nb.length >= 8 && (na.indexOf(nb) >= 0 || nb.indexOf(na) >= 0)) return true;
+    if (na.length >= 10 && nb.length >= 10 && sumBigramOverlap(na, nb) >= 0.72) return true;
+    var ta = sumContentStems(a, kw), tb = sumContentStems(b, kw);
+    if (!ta.length || !tb.length) return false;
+    var inter = 0;
+    for (var i = 0; i < ta.length; i++) if (tb.indexOf(ta[i]) >= 0) inter++;
+    var min = Math.min(ta.length, tb.length);
+    var union = ta.length + tb.length - inter;
+    if (inter >= 2 && (inter / union >= 0.5 || inter / min >= 0.66)) return true;
+    // 예: "미니어처 역사 스릴러를 이끈다" ↔ "스릴 넘치는 3부작 미니시리즈는 … 완벽하다"
+    // 키워드(인명)를 중심으로 한 제목 줄끼리, 앞 2글자가 같은 핵심어가 2개 이상(내용어 3개 이상)이면 같은 사건으로 본다.
+    if (a.concreteHits > 0 && b.concreteHits > 0 && inter <= 1 && min >= 3) {
+      var usedA = {}, usedB = {}, pairs = 0;
+      for (var x = 0; x < ta.length; x++) {
+        if (ta[x].length < 2) continue;
+        for (var y = 0; y < tb.length; y++) {
+          if (tb[y].length < 2) continue;
+          if (ta[x].slice(0, 2) === tb[y].slice(0, 2)) {
+            if (!usedA[x] && !usedB[y]) { usedA[x] = true; usedB[y] = true; pairs++; }
+            break;
+          }
+        }
+      }
+      if (pairs >= 2 && pairs / min >= 0.4) return true;
+    }
+    return false;
+  }
+
   /**
    * 네이티브 요약 텍스트를 다듬어 '## 핵심 요약 / ## 주요 내용 / ## 함께 나온 소식' 3섹션으로 다시 조립한다.
    * 남길 문장이 하나도 없으면 빈 문자열.
@@ -933,6 +1000,18 @@
 
     var kw = sumKeywordInfo(keyword);
     for (i = 0; i < items.length; i++) sumAnalyzeBullet(items[i], kw);
+
+    // 1b) v2.0.2 – 제목·핵심 사실이 비슷한 문장이 연달아 쌓이지 않도록 유사 중복을 한 번 더 정리한다.
+    var dedupedFacts = [];
+    for (i = 0; i < items.length; i++) {
+      var dupFact = false;
+      for (var df = 0; df < dedupedFacts.length; df++) {
+        if (sumSimilarFacts(items[i], dedupedFacts[df], kw)) { dupFact = true; break; }
+      }
+      if (!dupFact) dedupedFacts.push(items[i]);
+    }
+    items = dedupedFacts;
+    if (!items.length) return '';
 
     // 3) 다른 주제 문장 제거 – 키워드의 흔한 단어 하나만 겹치고, 주제 핵심 문장과 이어지지 않는 문장
     var anchors = [];
@@ -1064,7 +1143,8 @@
         var d2 = st2.detail;
         var rawCopy = st2.showOriginal ? (d2.summaryOrig || d2.summaryKo || '') : (d2.summaryKo || '');
         var kwCopy = st2.keyword || d2.keyword || (d2.item && d2.item.keyword) || '';
-        copyText(sumToPlain(sumProcessSummary(rawCopy, kwCopy)) || d2.summaryPlain || '');
+        var kwCopyAll = [kwCopy || '', d2.koTitle || ''].join(' ').trim();
+        copyText(sumToPlain(sumProcessSummary(rawCopy, kwCopyAll)) || d2.summaryPlain || '');
       }
       return;
     }
@@ -1212,7 +1292,7 @@
     var s = S.settings || {};
     var w = s.widget || { theme: 'dark', fontLevel: 2, alphaPercent: 80 };
     var info = S.appInfo || {};
-    var appVer = info.versionName || (IS_DEMO ? '2.0.0' : '2.0.0');
+    var appVer = info.versionName || (IS_DEMO ? '2.0.1' : '2.0.1');
     var h = '<div class="sheet-card" role="dialog" aria-modal="true" aria-label="설정">' +
       '<div class="sheet-handle"></div>' +
       '<div class="settings-head"><div class="sheet-title">설정</div><button class="close-btn" id="settings-close" aria-label="닫기">✕</button></div>' +
@@ -1465,7 +1545,7 @@
         return call('getAppInfo').then(function (info) {
           if (info && info.ok) {
             S.appInfo = info;
-            $('footer').textContent = '광고 없음 · Google Trends · Signal · Nate · Naver News · v' + (info.versionName || '2.0.0');
+            $('footer').textContent = '광고 없음 · Google Trends · Signal · Nate · Naver News · v' + (info.versionName || '2.0.1');
             if (info.update && info.update.checkedAt) {
               S.update.result = info.update.ok ? info.update : null;
               S.update.checkedAt = info.update.checkedAt;
@@ -1529,10 +1609,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.0', versionCode: 12, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.1', versionCode: 13, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.0', latestVersion: '2.0.0',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.0/silgum-widget-v2.0.0.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.1', latestVersion: '2.0.1',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.1/silgum-widget-v2.0.1.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
