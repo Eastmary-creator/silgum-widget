@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.2)
+/* 실검위젯 웹 UI (web-2.0.3)
+ * - v2.0.3: 표시용 제목 정돈(느낌표·물결·말줄임 제거, 원본 키워드는 유지) + 일본·해외 번역 요약 찌꺼기 필터(안내문·홍보 문구·깨진 조각·껍데기 문장)
  * - v2.0.1: 요약 품질 후처리(기자 서명·클로징 문구 제거, 사건 문장 리드 재정렬, 무관 토픽 문장 제거)
  * - 실검위젯 v2.0.0~2.0.1 하이브리드 셸의 WebView 안에서 네이티브 브릿지(window.SilgumBridge)와 통신한다.
  * - 브릿지가 없는 일반 브라우저에서는 안내 배너와 함께 데모 데이터로 화면을 미리 보여 준다.
@@ -13,7 +14,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.2';
+  var WEB_UI_VERSION = 'web-2.0.3';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -55,6 +56,32 @@
     var h = '<div class="badges">';
     badges.forEach(function (b) { h += '<span class="badge ' + badgeClass(b) + '">' + esc(b) + '</span>'; });
     return h + '</div>';
+  }
+  // ---------------------------------------------------------------- 표시용 제목 정돈 (web-2.0.3)
+  // 화면(목록 카드·상세 시트 헤더)에 보여 줄 때만 쓰는 표시용 정리 함수.
+  // 원본 키워드(item.keyword)는 브릿지 요청·검색 링크·캐시 키로 그대로 쓰고, 표시에서만
+  // 어색한 느낌표·물결·말줄임을 걷어 낸다(예: "사발렌카 역전 우승!" → "사발렌카 역전 우승").
+  // 중점(·), 숫자, 따옴표, 쌍점(:) 등은 그대로 둔다.
+  function cleanDisplayTitle(title) {
+    var orig = String(title == null ? '' : title);
+    if (!orig.trim()) return orig;
+    var t = orig;
+    // "!?" → "?", "?!" → "?" : 느낌표만 걷어 내고 물음표는 남긴다.
+    t = t.replace(/[!！]+\?/g, '?').replace(/[!！]+？/g, '？');
+    t = t.replace(/([?？])[!！]+/g, '$1');
+    // 느낌표(전각 포함)는 공백으로 바꿔 낱말이 붙지 않게 한다(뒤에서 공백을 다시 합친다).
+    t = t.replace(/[!！]+/g, ' ');
+    t = t.replace(/\s+/g, ' ').trim();
+    // 끄트머리의 물결(~, ～)·말줄임(... , …) 제거. 끝에 닫는 따옴표·괄호가 있으면 그 안쪽만 정리한다.
+    var tailRe = /(?:[~～]+|\.{2,}|…+)\s*([”’"'」』)\]]?)\s*$/;
+    var prev;
+    do {
+      prev = t;
+      t = t.replace(tailRe, '$1').replace(/\s+/g, ' ').trim();
+    } while (t !== prev);
+    // 느낌표를 걷어 낸 자리의 공백이 닫는 문장부호 앞에 남지 않게 한다(예: "우승 !" → "우승").
+    t = t.replace(/\s+(?=[,.!?:;…)）」』\]”’"']|$)/g, '').trim();
+    return t || orig;
   }
   function toast(msg) {
     var el = $('toast');
@@ -346,7 +373,7 @@
       h += '<button class="row-card" data-kind="domestic" data-idx="' + i + '">' +
         '<span class="rank' + (it.rank <= 3 ? ' top' : '') + '">' + esc(it.rank) + '</span>' +
         '<span class="row-mid">' +
-        '<span class="kw">' + esc(it.keyword) + '</span>' +
+        '<span class="kw">' + esc(cleanDisplayTitle(it.keyword)) + '</span>' +
         (it.summary ? '<span class="kw-summary">' + esc(it.summary) + '</span>' : '') +
         badgeHtml(it.badges) +
         '</span>' +
@@ -419,7 +446,7 @@
       h += '<button class="row-card overseas" data-kind="overseas" data-idx="' + i + '">' +
         '<span class="ov-top">' +
         '<span class="rank' + (it.rank <= 3 ? ' top' : '') + '">' + esc(it.rank) + '</span>' +
-        '<span class="ov-kw">' + esc(overseasKeywordText(it)) + '</span>' +
+        '<span class="ov-kw">' + esc(cleanDisplayTitle(overseasKeywordText(it))) + '</span>' +
         (it.traffic ? '<span class="traffic">' + esc(it.traffic) + '회</span>' : '') +
         '</span>';
       if (firstNews) {
@@ -588,7 +615,7 @@
     var h = '<div class="sheet-card" role="dialog" aria-modal="true" aria-label="키워드 상세">' +
       '<div class="sheet-handle"></div>' +
       '<div class="detail-head">' +
-      '<div class="detail-title" id="detail-title">' + esc(title) + '</div>' +
+      '<div class="detail-title" id="detail-title">' + esc(cleanDisplayTitle(title)) + '</div>' +
       (overseas ? '<button class="pill-toggle" id="detail-orig-toggle">' + (st.showOriginal ? '번역 보기' : '원문 보기') + '</button>' : '') +
       '<button class="close-btn" id="detail-close" aria-label="닫기">✕</button>' +
       '</div>';
@@ -783,6 +810,53 @@
     'AI 요약', 'AI가 요약', 'AI로 요약', 'AI가 작성', 'AI로 작성', 'AI가 생성', 'AI로 생성', '인공지능 요약', '자동 요약', '생성형 AI로',
     '이 기사는 AI', '본 기사는 AI', '전해드렸습니다', '전해 드렸습니다', '전해드립니다', '전해 드립니다',
     '▶', '☞', '기사 원문', '원문 보기', '원문보기', '앱에서 보기', '더 보기', '클릭하세요'];
+
+  // web-2.0.3 – 일본·해외 번역문에 섞여 들어오는 사이트 안내문·홍보·푸터 문구(보수적 목록).
+  // 예: あらかじめご了承ください → "미리 양해 바란다", 編集部おすすめ → "편집부 추천", チェックしていく → "체크해 간다"
+  var SUM_TRANSLATED_JUNK_WORDS = ['미리 양해', '양해 부탁', '양해를 부탁', '양해해 주', '양해해주', '양해 바랍', '양해를 바랍',
+    '편집부 추천', '편집부의 추천', '체크해 간다', '체크해간다', '체크해 나간다', '체크해나간다',
+    '팔로우', '기사의 계속', '기사 계속', '전문을 읽', '전문 읽', '다음 페이지', '사진=', '사진＝',
+    '계속 읽기', '더 읽기', '전체 기사를 읽', '구독해 주', '구독해주', '구독하기', '구독하세요', '구독을 부탁',
+    '좋아요를 눌러', '알림 설정', '채널 등록'];
+  var SUM_TRANSLATED_JUNK_RE = /(?:read\s+more|continue\s+reading|click\s+here|follow\s+us|follow\s+me|subscribe|sign\s+up|thank\s+you\s+for\s+reading|please\s+note|all\s+rights\s+reserved|for\s+more\s+information)/i;
+
+  function sumIsTranslatedJunk(text) {
+    var t = String(text == null ? '' : text).trim();
+    if (!t) return true;
+    for (var i = 0; i < SUM_TRANSLATED_JUNK_WORDS.length; i++) if (t.indexOf(SUM_TRANSLATED_JUNK_WORDS[i]) >= 0) return true;
+    if (SUM_TRANSLATED_JUNK_RE.test(t)) return true;
+    return false;
+  }
+
+  /**
+   * web-2.0.3 – 문장 앞쪽에 여는 괄호(「 『 ( ) 없이 닫는 괄호(」 』 ))만 먼저 나오는 깨진 조각 문장.
+   * 예: "길지요」 라고 솔직한 생각을 말했다." (원문은 「…길지요」 인데 앞이 잘려 나온 조각)
+   */
+  function sumIsBrokenBracketFragment(text) {
+    var t = String(text == null ? '' : text).trim();
+    if (!t) return true;
+    var m = /[」』)）]/.exec(t);
+    if (!m) return false;
+    if (m.index > 14) return false; // 문장 앞쪽이 아니면 정상 본문으로 둔다
+    var head = t.slice(0, m.index);
+    if (/[「『(（]/.test(head)) return false; // 여는 괄호가 앞에 있으면 정상
+    if (/^[\s0-9]{1,3}$/.test(head)) return false; // "1) …" 같은 번호 목록은 보호
+    return true;
+  }
+
+  /**
+   * web-2.0.3 – 정보 없는 초단문 껍데기 문장.
+   * 예: "「명탐정 코난」 에 대해 말했다.", "길지요」 라고 솔직한 생각을 말했다."
+   * 20자 미만이면서 '…에 대해 말했다 / 솔직한 생각을 말했다' 같은 말하기 동사로만 끝나는 줄.
+   */
+  var SUM_SHELL_SPEECH_RE = /(?:에\s*대해|에\s*관해|에\s*대한|에\s*관한|대해|관해|솔직한\s*생각을|솔직한\s*심정을|솔직히|진솔하게|생각을|심경을|소감을|입장을|반응을|이유를|배경을|의견을)\s*(?:말했다|말한다|밝혔다|밝힌다|전했다|전한다|언급했다|이야기했다|이야기한다|털어놨다|털어놓았다|표명했다|강조했다|설명했다)\s*[.!]?$/;
+  function sumIsEmptyShellLine(text) {
+    var t = String(text == null ? '' : text).trim();
+    if (!t) return true;
+    var compact = t.replace(/\s+/g, '');
+    if (compact.length >= 20) return false;
+    return SUM_SHELL_SPEECH_RE.test(compact);
+  }
 
   function sumTokenize(s) {
     var raw = String(s == null ? '' : s).toLowerCase().split(/[^0-9a-z가-힣]+/);
@@ -1022,6 +1096,10 @@
       if (sumIsJunk(body)) continue;
       body = sumTidy(body);
       if (!body) continue;
+      // web-2.0.3 – 일본·해외 번역 요약 찌꺼기: 안내문·사이트 홍보, 깨진 조각, 껍데기 문장 제거
+      if (sumIsTranslatedJunk(body)) continue;
+      if (sumIsBrokenBracketFragment(body)) continue;
+      if (sumIsEmptyShellLine(body)) continue;
       var ded = body.replace(/[\s\*•\-·.,!?"'“”‘’()\[\]]/g, '').toLowerCase();
       if (seen[ded]) continue;
       seen[ded] = true;
@@ -1578,7 +1656,7 @@
         return call('getAppInfo').then(function (info) {
           if (info && info.ok) {
             S.appInfo = info;
-            $('footer').textContent = '광고 없음 · Google Trends · Signal · Nate · Naver News · v' + (info.versionName || '2.0.1');
+            $('footer').textContent = '광고 없음 · Google Trends · Signal · Nate · Naver News · v' + (info.versionName || '2.0.1') + ' · ' + WEB_UI_VERSION;
             if (info.update && info.update.checkedAt) {
               S.update.result = info.update.ok ? info.update : null;
               S.update.checkedAt = info.update.checkedAt;
@@ -1823,8 +1901,9 @@
     };
   })();
 
-  // 테스트/디버그용: 요약 품질 후처리 결과를 직접 확인할 수 있게 노출
+  // 테스트/디버그용: 요약 품질 후처리·표시용 제목 정돈 결과를 직접 확인할 수 있게 노출
   window.__silgumProcessSummary = function (raw, keyword) { return sumProcessSummary(raw, keyword); };
+  window.__silgumCleanDisplayTitle = function (title) { return cleanDisplayTitle(title); };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
