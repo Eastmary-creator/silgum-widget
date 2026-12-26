@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.7)
+/* 실검위젯 웹 UI (web-2.0.8)
+ * - v2.0.8: 카테고리 탭 → 네이버 섹션/스포츠/엔터 인기 이슈 TOP 20 + 동일 사건 중복 병합(그룹/규칙 폴백)
  * - v2.0.7: 상세 AI 요약 도착 후 '기타' 항목 자동 재분류(배지·필터 카운트 즉시 갱신) + 해외 문맥 번역 제목(koTitles, shooting→총격 사건)
  * - v2.0.6: 항목 제목 옆 카테고리 pill 배지 + 국내/해외 탭 바로 아래 카테고리 필터 탭 바(전체 + 개수)
  * - v2.0.5: 상세 모달에 `상세 내용 분석` 버튼·심층 분석 카드 추가(여러 기사 취합 → AI 상세 분석/기사 취합 폴백, 상세 분석 복사·접기)
@@ -11,7 +12,8 @@
  *     getTrends(reqId, scope, source, force)
  *     getKeywordDetail(reqId, keyword, scope, country, sourceUrl, extraJson)  → 사진은 __silgumPhoto(reqId, json|null)
  *     fetchDeepAnalysis(reqId, keyword, scope, country, sourceUrl, extraJson)  → 상세 내용 분석(심층 분석)
- *     classifyKeywords(reqId, itemsJson, scope, geo)  → { ok, source, categories:{ 키워드: 카테고리 }, koTitles:{ 키워드: 한국어 제목 } (해외) }
+ *     classifyKeywords(reqId, itemsJson, scope, geo)  → { ok, source, categories:{ 키워드: 카테고리 }, groups:{ 키워드: 그룹id }, koTitles:{ 키워드: 한국어 제목 } (해외) }
+ *     fetchCategoryRanking(reqId, category, force)   → { ok, category, source, items:[{rank,title,keyword,press,url,badges}], count }
  *     translateKeyword(reqId, text, from, to)
  *     getSettings(reqId) / saveSettings(reqId, json) / testGemini(reqId)
  *     getAppInfo(reqId) / checkUpdate(reqId, force) / openExternalUrl(reqId, url)
@@ -20,7 +22,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.7';
+  var WEB_UI_VERSION = 'web-2.0.8';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -85,6 +87,9 @@
     var orig = String(title == null ? '' : title);
     if (!orig.trim()) return orig;
     var t = orig;
+    // v2.0.8 – 기사 제목 군더더기 대괄호 라벨([단독]·[속보]·[종합] 등)은 앞/뒤에서 걷어 낸다.
+    var tagRe = /\s*\[(?:단독|속보|종합|영상|포토|사진|그래픽|인포그래픽|이슈|오피셜)\]\s*/g;
+    t = t.replace(tagRe, ' ').replace(/\s+/g, ' ').trim();
     // "!?" → "?", "?!" → "?" : 느낌표만 걷어 내고 물음표는 남긴다.
     t = t.replace(/[!！]+\?/g, '?').replace(/[!！]+？/g, '？');
     t = t.replace(/([?？])[!！]+/g, '$1');
@@ -202,6 +207,9 @@
     // v2.0.6 – 카테고리 필터(전체 | 카테고리) · 목록별 키워드→카테고리 맵(domestic / US / JP / GB)
     catFilter: '전체',
     cats: { domestic: {}, US: {}, JP: {}, GB: {} },
+    // v2.0.8 – 같은 실제 사건 group 맵(키워드→그룹id) · 카테고리별 인기 이슈 TOP 20 상태
+    groups: { domestic: {}, US: {}, JP: {}, GB: {} },
+    catRank: {},
     catLoading: {},
     catTried: {},
     catAgain: {}
@@ -283,6 +291,7 @@
     // v2.0.6 – 새로고침 때 실패했던 카테고리 분류도 다시 시도한다(성공한 키워드는 cats 에 남아 재요청하지 않음).
     if (forced) S.catTried[currentListKey()] = {};
     if (S.tab === 'overseas') loadTrends('overseas', S.geo, forced);
+    else if (isOfficialCat(S.catFilter)) ensureCategoryRanking(S.catFilter, forced);
     else loadTrends('domestic', '', forced);
   }
 
@@ -385,6 +394,178 @@
     var d = S.domestic;
     return d && d.items ? d.items.slice(0, 20) : [];
   }
+  var OFFICIAL_CATS = ['정치', '스포츠', '연예', '사회', '경제', 'IT·과학', '국제', '생활'];
+  function isOfficialCat(c) { return OFFICIAL_CATS.indexOf(c) >= 0; }
+
+  // ---------------------------------------------------------------- v2.0.8 같은 사건 병합
+  // Java Aggregator.sameEventCluster 와 같은 보수적 규칙. Gemini 그룹(group)이 없거나 실패했을 때만 쓴다.
+  var EVENT_STOP = {};
+  ('방문 둘러보는 둘러본 찾은 공개 발표 논란 오늘 내일 어제 속보 단독 종합 사진 영상 기사 뉴스 현장 상황 소식 화제 이슈 사건 사고 '
+    + '결과 승리 패배 우승 준우승 결승 대결 맞대결 대 vs v 인터뷰 화보 공식 확정 발언 입장 반응 전망 분석 정리 종영 첫방 방영 '
+    + '출연 컴백 신곡 앨범 티저 예고 공연 콘서트 시상식 수상 후보 투표 라인업 명단 발표회 기자회견 회견 경기 중계 시즌 리그 '
+    + '프로야구 축구 야구 농구 배구 골프 테니스 선수 감독 대표팀 국가대표 친선경기 개막')
+    .split(' ').forEach(function (w) { if (w) EVENT_STOP[w] = true; });
+  function eventTokens(kw) {
+    var out = [];
+    String(kw == null ? '' : kw).toLowerCase().split(/[^0-9a-z가-힣]+/).forEach(function (raw) {
+      if (!raw || raw.length < 2) return;
+      if (/^[0-9]+$/.test(raw)) return;
+      var t = raw;
+      if (/[가-힣]/.test(t) && t.length >= 3 && /의$/.test(t)) t = t.slice(0, -1);
+      else if (/[가-힣]/.test(t) && t.length >= 4) {
+        var ps = ['에서는', '으로는', '에게는', '까지', '부터', '처럼', '같이', '에서', '으로', '에게', '보다', '에는', '에도', '은', '는', '이', '가', '을', '를', '에', '로', '도', '만', '과', '와'];
+        for (var i = 0; i < ps.length; i++) {
+          if (t.length - ps[i].length >= 2 && t.slice(-ps[i].length) === ps[i]) { t = t.slice(0, -ps[i].length); break; }
+        }
+      }
+      if (t.length < 2 || EVENT_STOP[t]) return;
+      if (out.indexOf(t) < 0) out.push(t);
+    });
+    return out;
+  }
+  function matchupTokens(kw) {
+    var out = [];
+    String(kw == null ? '' : kw).toLowerCase().split(/[^0-9a-z가-힣]+/).forEach(function (t) {
+      if (!t || t.length < 2 || t === 'vs' || t === 'v' || t === '대') return;
+      if (/^[0-9]+$/.test(t)) return;
+      if (out.indexOf(t) < 0) out.push(t);
+    });
+    return out;
+  }
+  function sharedCountJs(a, b) {
+    var used = {}, n = 0;
+    a.forEach(function (x) { for (var i = 0; i < b.length; i++) { if (!used[i] && x === b[i]) { used[i] = true; n++; break; } } });
+    return n;
+  }
+  function similarEventToken(a, b) {
+    if (!a || !b || a.length < 2 || b.length < 2) return false;
+    if (a === b) return true;
+    var max = Math.min(a.length, b.length), common = 0;
+    while (common < max && a.charAt(common) === b.charAt(common)) common++;
+    return common >= 3 || (common >= 2 && max >= 2);
+  }
+  function isMatchupJs(kw) {
+    var s = String(kw == null ? '' : kw).trim().replace(/\s+/g, ' ');
+    if (!s) return false;
+    if (/[가-힣A-Za-z0-9]\s*vs\.?\s*[가-힣A-Za-z0-9]/.test(s)) return true;
+    var t = s.split(' ');
+    for (var i = 1; i < t.length - 1; i++) {
+      var m = t[i].toLowerCase();
+      if (m === '대' || m === 'vs') {
+        if (t[i - 1].replace(/[^0-9A-Za-z가-힣]/g, '') && t[i + 1].replace(/[^0-9A-Za-z가-힣]/g, '')) return true;
+      }
+    }
+    return false;
+  }
+  function sameEventCluster(a, b) {
+    var na = String(a == null ? '' : a).toLowerCase().replace(/[^0-9a-z가-힣+]/g, '');
+    var nb = String(b == null ? '' : b).toLowerCase().replace(/[^0-9a-z가-힣+]/g, '');
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    if (isMatchupJs(a) || isMatchupJs(b)) {
+      var ma = matchupTokens(a), mb = matchupTokens(b);
+      if (!ma.length || !mb.length) return false;
+      var mshared = sharedCountJs(ma, mb);
+      var mmin = Math.min(ma.length, mb.length);
+      return mshared >= 2 && mmin > 0 && mshared / mmin >= 0.8;
+    }
+    var ta = eventTokens(a), tb = eventTokens(b);
+    if (!ta.length || !tb.length) return false;
+    var shared = sharedCountJs(ta, tb);
+    if (shared >= 2) return true;
+    for (var i = 0; i < ta.length; i++) {
+      var rare = ta[i];
+      if (rare.length < 3 || tb.indexOf(rare) < 0) continue;
+      for (var j = 0; j < ta.length; j++) {
+        if (ta[j] === rare) continue;
+        for (var k = 0; k < tb.length; k++) {
+          if (tb[k] === rare || tb[k] === ta[j]) continue;
+          if (similarEventToken(ta[j], tb[k])) return true;
+        }
+      }
+    }
+    return false;
+  }
+  var BADGE_ORDER = ['구글', '시그널', '네이트', '뉴스', '네이버 트렌드'];
+  function unionBadges(a, b) {
+    var present = {}, extra = [];
+    (a || []).concat(b || []).forEach(function (x) { if (x && !present[x]) { present[x] = true; if (BADGE_ORDER.indexOf(x) < 0 && extra.indexOf(x) < 0) extra.push(x); } });
+    var out = [];
+    BADGE_ORDER.forEach(function (x) { if (present[x]) out.push(x); });
+    extra.forEach(function (x) { out.push(x); });
+    return out;
+  }
+  function mergeNews(a, b) {
+    var out = [], seen = {};
+    (a || []).concat(b || []).forEach(function (n) {
+      if (!n) return;
+      var key = (n.url || '') + '|' + (n.title || '');
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push(n);
+    });
+    return out.slice(0, 10);
+  }
+  function cloneTrendItem(it) {
+    var c = {};
+    Object.keys(it || {}).forEach(function (k) { c[k] = it[k]; });
+    c.badges = (it.badges || []).slice();
+    c.news = (it.news || []).slice();
+    c.sourceRanks = Object.assign({}, it.sourceRanks || {});
+    c.sourceCount = c.badges.length;
+    return c;
+  }
+  function mergeIntoRep(rep, sub) {
+    rep.badges = unionBadges(rep.badges, sub.badges);
+    rep.sourceCount = rep.badges.length;
+    rep.news = mergeNews(rep.news, sub.news);
+    if (!rep.summary && sub.summary) rep.summary = sub.summary;
+    if (!rep.url && sub.url) rep.url = sub.url;
+    if (!rep.imageUrl && sub.imageUrl) rep.imageUrl = sub.imageUrl;
+    if (!rep.imageSource && sub.imageSource) rep.imageSource = sub.imageSource;
+    if (!rep.rising && sub.rising) rep.rising = true;
+    if ((rep.naverTrend == null || !rep.naverTrend) && sub.naverTrend) {
+      rep.naverTrend = sub.naverTrend; rep.naverTrendChange = sub.naverTrendChange; rep.naverTrendApplied = true;
+    }
+    Object.keys(sub.sourceRanks || {}).forEach(function (b) {
+      var v = sub.sourceRanks[b];
+      if (v != null && (rep.sourceRanks[b] == null || v < rep.sourceRanks[b])) rep.sourceRanks[b] = v;
+    });
+    rep.mergedKeywords = (rep.mergedKeywords || [rep.keyword]).concat([sub.keyword]);
+  }
+  /**
+   * v2.0.8 – 같은 실제 사건/뉴스(같은 group, 또는 규칙 sameEventCluster)를 앞쪽(높은 순위) 대표 1건으로 합친다.
+   * 대표 항목은 출처 배지·sourceCount·관련 뉴스 URL을 합치고, 표시 순위를 1..N으로 다시 매긴다.
+   */
+  function computeMergedItems(items, key) {
+    var out = [], byGroup = {}, ruleSeen = [];
+    var gmap = (S.groups && S.groups[key]) || {};
+    (items || []).forEach(function (it, idx) {
+      if (!it || !it.keyword) return;
+      var gid = gmap[it.keyword];
+      var groupKey = gid ? ('e:' + gid) : '';
+      if (!groupKey) {
+        // Gemini group 이 없는 항목만 규칙 폴백(이미 나온 대표와 보수적으로만 비교).
+        for (var i = 0; i < out.length; i++) {
+          if (sameEventCluster(it.keyword, out[i].keyword)) { groupKey = out[i]._groupKey; break; }
+        }
+        if (!groupKey) { groupKey = 'r:' + idx; ruleSeen.push(it.keyword); }
+      }
+      if (byGroup[groupKey]) {
+        mergeIntoRep(byGroup[groupKey], it);
+        return;
+      }
+      var rep = cloneTrendItem(it);
+      rep._groupKey = groupKey;
+      rep._origIdx = idx;
+      rep.rank = out.length + 1;
+      byGroup[groupKey] = rep;
+      out.push(rep);
+    });
+    out.forEach(function (r) { delete r._groupKey; });
+    out.forEach(function (r, i) { r.rank = i + 1; });
+    return out;
+  }
   function catCountsFor(items, key) {
     var counts = {};
     var map = S.cats[key] || {};
@@ -399,6 +580,8 @@
   /** 지금 필터 중인 카테고리가 이 목록에 1건도 없으면 '전체'로 되돌린다(탭·지역 전환·새로고침 대응). */
   function pruneCatFilter(items, key) {
     if (S.catFilter === '전체') return;
+    // v2.0.8 – 국내 공식 8개 카테고리는 TOP 20에 0건이어도 카테고리별 랭킹 화면이 있으므로 유지한다.
+    if (key === 'domestic' && isOfficialCat(S.catFilter)) return;
     var map = S.cats[key] || {};
     var exists = false;
     (items || []).forEach(function (it) {
@@ -407,7 +590,16 @@
     });
     if (!exists) S.catFilter = '전체';
   }
-  /** 국내/해외 탭 바로 아래 콤팩트 필터 바: 전체 + 현재 목록에 1건 이상 있는 카테고리만(개수 함께). */
+  /**
+   * 국내/해외 탭 바로 아래 콤팩트 필터 바.
+   * v2.0.8 – 국내에서는 공식 8개 카테고리(정치·스포츠·연예·사회·경제·IT·과학·국제·생활)를
+   * 0건이어도 항상 노출해 카테고리별 TOP 20 화면에 들어갈 수 있게 한다. 해외는 기존처럼 1건 이상만.
+   */
+  function showCountForCat(domesticBar, official, n) {
+    if (n <= 0) return false;
+    if (domesticBar && official) return false;
+    return true;
+  }
   function renderCatBar(items, key) {
     var bar = $('cat-bar'), tabsEl = $('cat-tabs');
     if (!bar || !tabsEl) return;
@@ -416,24 +608,38 @@
     var counts = catCountsFor(items, key);
     var h = '<button class="cat-tab' + (S.catFilter === '전체' ? ' selected' : '') + '" role="tab" aria-selected="' + (S.catFilter === '전체' ? 'true' : 'false') + '" data-cat="전체">' +
       '<span class="cat-tab-label">전체</span><span class="cat-tab-count">' + items.length + '</span></button>';
+    var domesticBar = key === 'domestic';
     CATS.forEach(function (c) {
       var n = counts[c] || 0;
-      if (n <= 0) return;
+      var official = isOfficialCat(c);
+      if (!domesticBar && n <= 0) return;
+      if (domesticBar && !official && n <= 0) return;
       var sel = S.catFilter === c;
+      // v2.0.8 – 국내 공식 8개 카테고리는 카테고리별 TOP 20 화면으로 들어가는 탭이므로
+      // 통합 목록의 개수(0~n)를 붙이지 않고 이름만 보여 준다(오해 방지). 해외·기타는 기존처럼 개수 표시.
+      var showCount = showCountForCat(domesticBar, official, n);
       h += '<button class="cat-tab' + (sel ? ' selected' : '') + '" role="tab" aria-selected="' + (sel ? 'true' : 'false') + '" data-cat="' + esc(c) + '">' +
-        '<span class="cat-tab-label">' + esc(c) + '</span><span class="cat-tab-count">' + n + '</span></button>';
+        '<span class="cat-tab-label">' + esc(c) + '</span>' + (showCount ? '<span class="cat-tab-count">' + n + '</span>' : '') + '</button>';
     });
     tabsEl.innerHTML = h;
   }
   function selectCat(c) {
-    if (!c || c === S.catFilter) return;
+    if (!c) return;
+    if (c === S.catFilter) {
+      if (S.tab === 'domestic' && isOfficialCat(c) && S.catRank[c] && !S.catRank[c].loading && !S.catRank[c].ok) {
+        ensureCategoryRanking(c, false);
+      }
+      return;
+    }
     S.catFilter = c;
     rerenderCurrent();
+    if (S.tab === 'domestic' && isOfficialCat(c)) ensureCategoryRanking(c, false);
   }
   function rerenderCurrent() {
     if (S.tab === 'overseas') renderOverseas();
     else renderDomestic();
   }
+
   /**
    * 아직 카테고리가 없는 항목만 모아 브릿지 classifyKeywords 로 한 번에 분류한다(최대 25개).
    * 목록이 뜬 직후 배지 없이 잠시 있다가 응답이 오면 조용히 교체한다(빈 규칙 임시값으로 깜빡이지 않음).
@@ -444,6 +650,7 @@
     var items = catItemsFor(scope, geo);
     if (!items.length) return;
     if (!S.cats[key]) S.cats[key] = {};
+    if (!S.groups[key]) S.groups[key] = {};
     var tried = S.catTried[key] || (S.catTried[key] = {});
     var need = [];
     var seen = {};
@@ -476,6 +683,7 @@
       .then(function (res) {
         S.catLoading[key] = false;
         var cats = res && res.ok && res.categories ? res.categories : null;
+        var grs = res && res.ok && res.groups ? res.groups : null;
         var kos = res && res.ok && res.koTitles ? res.koTitles : null;
         if (cats) {
           Object.keys(cats).forEach(function (kw) {
@@ -483,8 +691,14 @@
             if (c) S.cats[key][kw] = c;
           });
         }
+        if (grs) {
+          Object.keys(grs).forEach(function (kw) {
+            var g = grs[kw];
+            if ((typeof g === 'string' || typeof g === 'number') && String(g).trim()) S.groups[key][kw] = String(g).trim();
+          });
+        }
         if (scope === 'overseas' && kos) applyOverseasKoTitles(geo, kos);
-        if (cats && S.tab === scope && (scope !== 'overseas' || S.geo === (geo || S.geo))) rerenderCurrent();
+        if ((cats || grs) && S.tab === scope && (scope !== 'overseas' || S.geo === (geo || S.geo))) rerenderCurrent();
         if (S.catAgain[key]) {
           S.catAgain[key] = false;
           ensureCategories(scope, geo);
@@ -586,13 +800,132 @@
     return h;
   }
 
+  // ---------------------------------------------------------------- v2.0.8 카테고리별 인기 이슈 TOP 20
+  var CAT_RANK_TTL_MS = 8 * 60 * 1000;
+  function ensureCategoryRanking(c, force) {
+    if (!isOfficialCat(c)) return;
+    var st = S.catRank[c];
+    var now = Date.now();
+    if (!force && st && st.loading) return;
+    if (!force && st && st.ok && st.items && st.items.length && st.updatedAt && now - st.updatedAt <= CAT_RANK_TTL_MS) return;
+    var prev = st ? Object.assign({}, st) : {};
+    S.catRank[c] = Object.assign({}, prev, { loading: true });
+    if (S.tab === 'domestic' && S.catFilter === c) renderDomestic();
+    call('fetchCategoryRanking', c, force ? '1' : '0').then(function (res) {
+      if (res && res.ok && res.items && res.items.length) {
+        var items = res.items.slice(0, 20).map(function (it, i) {
+          var title = it.keyword || it.title || '';
+          return {
+            rank: i + 1,
+            keyword: title,
+            title: title,
+            press: it.press || '',
+            url: it.url || '',
+            badges: (it.badges && it.badges.length) ? it.badges : ['뉴스'],
+            source: res.source || '',
+            sourceLabel: res.sourceLabel || '네이버'
+          };
+        });
+        S.catRank[c] = {
+          loading: false, ok: true, items: items,
+          updatedAt: res.updatedAt || Date.now(), fromCache: !!res.fromCache,
+          source: res.source || '', sourceLabel: res.sourceLabel || '네이버', error: ''
+        };
+        if (!S.cats.domestic) S.cats.domestic = {};
+        items.forEach(function (it) { if (it.keyword) S.cats.domestic[it.keyword] = c; });
+      } else {
+        var oldItems = prev && prev.items && prev.items.length ? prev.items : null;
+        S.catRank[c] = Object.assign({}, prev, {
+          loading: false, ok: !!(oldItems && oldItems.length),
+          items: oldItems || [],
+          error: (res && res.error) || '불러오지 못했어요'
+        });
+      }
+      if (S.tab === 'domestic' && S.catFilter === c) renderDomestic();
+    }, function () {
+      var oldItems = prev && prev.items && prev.items.length ? prev.items : null;
+      S.catRank[c] = Object.assign({}, prev, { loading: false, ok: !!(oldItems && oldItems.length), items: oldItems || [], error: '불러오지 못했어요' });
+      if (S.tab === 'domestic' && S.catFilter === c) renderDomestic();
+    });
+  }
+
+  function renderCategoryRanking(c, mergedDomestic) {
+    var d = S.domestic;
+    var st = S.catRank[c] || {};
+    var items = st.items || [];
+    var rowsEl = $('rows'), naverSec = $('naver-section'), emptyEl = $('empty'), statusEl = $('status-line');
+    naverSec.hidden = true;
+    emptyEl.hidden = true;
+    if (items.length) {
+      $('section-title').textContent = c + ' · 인기 이슈 TOP ' + Math.min(20, items.length);
+      $('section-right').textContent = (st.updatedAt ? '기준 ' + hhmm(st.updatedAt) + ' · ' : '') + (st.sourceLabel || '네이버');
+      if (st.error) {
+        statusEl.hidden = false;
+        statusEl.textContent = '새로고침 실패 – 이전 인기 이슈를 보여 주고 있어요.';
+      } else {
+        statusEl.hidden = true;
+      }
+      var h = '';
+      items.forEach(function (it, i) {
+        h += '<button class="row-card cat-rank" data-kind="catrank" data-cat="' + esc(c) + '" data-idx="' + i + '">' +
+          '<span class="rank' + (i < 3 ? ' top' : '') + '">' + (i + 1) + '</span>' +
+          '<span class="row-mid">' +
+          '<span class="kw-line"><span class="kw">' + esc(cleanDisplayTitle(it.keyword)) + '</span>' + catBadgeHtml(c) + '</span>' +
+          (it.press ? '<span class="kw-summary">' + esc(it.press) + '</span>' : '') +
+          badgeHtml(it.badges && it.badges.length ? it.badges : ['뉴스']) +
+          '</span>' +
+          '<span class="chev">›</span>' +
+          '</button>';
+      });
+      rowsEl.innerHTML = h;
+      updateHeader();
+      return;
+    }
+    if (st.loading) {
+      $('section-title').textContent = c + ' · 인기 이슈 TOP 20';
+      $('section-right').textContent = '불러오는 중…';
+      rowsEl.innerHTML = renderSkeleton();
+      statusEl.hidden = true;
+      updateHeader();
+      return;
+    }
+    // 실패 시: 통합 TOP 20 중 이 카테고리 항목만이라도 보여 준다(투명하게 라벨링).
+    var local = [];
+    (mergedDomestic || computeMergedItems(d && d.items ? d.items : [], 'domestic')).forEach(function (it) {
+      if (catOf('domestic', '', it.keyword) === c) local.push(it);
+    });
+    if (local.length) {
+      $('section-title').textContent = c + ' · 실시간 이슈';
+      $('section-right').textContent = '통합 목록에서 표시';
+      statusEl.hidden = false;
+      statusEl.textContent = '네이버 ' + c + ' 인기 이슈를 불러오지 못해 실시간 통합 목록에서 골라 보여 드려요.';
+      var lh = '';
+      local.forEach(function (it) {
+        var idx = it._origIdx != null ? it._origIdx : 0;
+        lh += '<button class="row-card" data-kind="domestic" data-idx="' + idx + '">' +
+          '<span class="rank' + (it.rank <= 3 ? ' top' : '') + '">' + esc(it.rank) + '</span>' +
+          '<span class="row-mid"><span class="kw-line"><span class="kw">' + esc(cleanDisplayTitle(it.keyword)) + '</span>' + catBadgeHtml(c) + '</span>' +
+          (it.summary ? '<span class="kw-summary">' + esc(it.summary) + '</span>' : '') + badgeHtml(it.badges) + '</span>' +
+          (it.rising ? '<span class="rising">↑</span>' : '') + '<span class="chev">›</span></button>';
+      });
+      rowsEl.innerHTML = lh;
+    } else {
+      $('section-title').textContent = c + ' · 인기 이슈 TOP 20';
+      $('section-right').textContent = '';
+      rowsEl.innerHTML = '';
+      emptyEl.hidden = false;
+      emptyEl.textContent = (st.error || '불러오지 못했어요') + '\n↻ 버튼으로 다시 시도해 주세요.';
+      statusEl.hidden = true;
+    }
+    updateHeader();
+  }
+
   function renderDomestic() {
     var d = S.domestic;
-    var topCount = d && d.items && d.items.length ? Math.min(20, d.items.length) : 20;
-    $('section-title').textContent = '실시간 통합 TOP ' + topCount;
-    $('section-right').textContent = d && d.updatedAt ? '기준 ' + hhmm(d.updatedAt) : '';
     var rowsEl = $('rows'), naverSec = $('naver-section'), emptyEl = $('empty'), statusEl = $('status-line');
     if (!d || !d.items || !d.items.length) {
+      $('section-title').textContent = '실시간 통합 TOP 20';
+      $('section-right').textContent = d && d.updatedAt ? '기준 ' + hhmm(d.updatedAt) : '';
       rowsEl.innerHTML = S.loadingDomestic ? renderSkeleton() : '';
       renderCatBar([], 'domestic');
       naverSec.hidden = true;
@@ -604,8 +937,20 @@
     }
     emptyEl.hidden = true;
     var key = 'domestic';
-    pruneCatFilter(d.items, key);
-    renderCatBar(d.items, key);
+    var merged = computeMergedItems(d.items, key);
+    pruneCatFilter(merged, key);
+    renderCatBar(merged, key);
+    // v2.0.8 – 공식 카테고리 탭이면 카테고리별 인기 이슈 TOP 20 화면을 보여 준다.
+    if (isOfficialCat(S.catFilter)) {
+      renderCategoryRanking(S.catFilter, merged);
+      // 최초 1회만 자동 요청한다(실패 후 렌더마다 무한 재요청하지 않음 — 재시도는 ↻ 버튼/탭 재클릭).
+      if (!S.catRank[S.catFilter]) ensureCategoryRanking(S.catFilter, false);
+      ensureCategories('domestic');
+      return;
+    }
+    var topCount = merged.length ? Math.min(20, merged.length) : 0;
+    $('section-title').textContent = '실시간 통합 TOP ' + topCount;
+    $('section-right').textContent = d && d.updatedAt ? '기준 ' + hhmm(d.updatedAt) : '';
     var errKeys = d.errors ? Object.keys(d.errors) : [];
     if (errKeys.length) {
       statusEl.hidden = false;
@@ -614,11 +959,12 @@
       statusEl.hidden = true;
     }
     var h = '';
-    d.items.forEach(function (it, i) {
+    merged.forEach(function (it) {
       var cat = catOf('domestic', '', it.keyword);
-      // v2.0.6 – 카테고리 필터 중에는 해당 항목만 보여 준다. 원래 순위·data-idx 는 그대로 유지.
+      // '기타' 필터는 통합 목록에서 해당 항목만 보여 준다(공식 8개 카테고리는 위 카테고리 랭킹 화면).
       if (S.catFilter !== '전체' && cat !== S.catFilter) return;
-      h += '<button class="row-card" data-kind="domestic" data-idx="' + i + '">' +
+      var idx = it._origIdx != null ? it._origIdx : 0;
+      h += '<button class="row-card" data-kind="domestic" data-idx="' + idx + '">' +
         '<span class="rank' + (it.rank <= 3 ? ' top' : '') + '">' + esc(it.rank) + '</span>' +
         '<span class="row-mid">' +
         '<span class="kw-line"><span class="kw">' + esc(cleanDisplayTitle(it.keyword)) + '</span>' + catBadgeHtml(cat) + '</span>' +
@@ -770,6 +1116,19 @@
         extra: { badges: ['뉴스'], press: a.press },
         contextLabel: a.press + ' · 네이버 많이 본 뉴스'
       });
+    } else if (kind === 'catrank') {
+      // v2.0.8 – 카테고리별 인기 이슈 TOP 20 행: 기존 상세 모달(요약·사진·AI 분석·기사 보기)을 그대로 연다.
+      var cc = el.getAttribute('data-cat') || '';
+      var st = S.catRank[cc];
+      var ci = st && st.items ? st.items[idx] : null;
+      if (ci) {
+        var label = (ci.press ? ci.press + ' · ' : '') + '네이버 ' + cc + ' 인기 이슈';
+        openDetail(ci.keyword, { keyword: ci.keyword, badges: ci.badges || ['뉴스'], url: ci.url, summary: '' }, {
+          scope: 'domestic', sourceUrl: ci.url,
+          extra: { badges: ci.badges || ['뉴스'], press: ci.press || '' },
+          contextLabel: label
+        });
+      }
     }
   }
 
@@ -2201,10 +2560,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.5', versionCode: 17, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.6', versionCode: 18, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.5', latestVersion: '2.0.5',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.5/silgum-widget-v2.0.5.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.6', latestVersion: '2.0.6',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.6/silgum-widget-v2.0.6.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
@@ -2231,6 +2590,18 @@
         { title: '시흥 공장 화재 진화…인명피해 없어', press: '경기일보', url: 'https://n.news.naver.com/article/251/0000000005', rank: 5 }
       ];
       return { ok: true, scope: 'domestic', updatedAt: now - 4 * 60000, sourceCount: 4, naverTrendApplied: true, naverTrendCount: 5, errors: {}, items: items, naverTop: naverTop, fromCache: true };
+    },
+    categoryRanking: function (c) {
+      var presses = ['연합뉴스', '뉴시스', 'KBS', '한국경제', 'JTBC'];
+      var items = [];
+      for (var i = 1; i <= 20; i++) {
+        items.push({
+          rank: i, title: c + ' 인기 이슈 ' + i, keyword: c + ' 인기 이슈 ' + i,
+          press: presses[(i - 1) % presses.length], url: 'https://example.com/rank/' + encodeURIComponent(c) + '/' + i,
+          badges: ['뉴스']
+        });
+      }
+      return { ok: true, category: c, source: 'demo', sourceLabel: '네이버 ' + c, updatedAt: now - 2 * 60000, fromCache: true, items: items, count: items.length };
     },
     overseasData: function () {
       function mk(geo, arr) {
@@ -2290,6 +2661,9 @@
       }
       if (method === 'getKeywordDetail') {
         return this.detail(args[0] || '', args[1] || 'domestic', args[2] || '', args[3] || '', args[4] || '{}');
+      }
+      if (method === 'fetchCategoryRanking') {
+        return this.categoryRanking(args[0] || '정치');
       }
       if (method === 'classifyKeywords') {
         var arr = [];
@@ -2429,6 +2803,9 @@
   // 테스트/디버그용: 요약 품질 후처리·표시용 제목 정돈 결과를 직접 확인할 수 있게 노출
   window.__silgumProcessSummary = function (raw, keyword) { return sumProcessSummary(raw, keyword); };
   window.__silgumCleanDisplayTitle = function (title) { return cleanDisplayTitle(title); };
+  window.__silgumSameEventCluster = function (a, b) { return sameEventCluster(a, b); };
+  window.__silgumComputeMergedItems = function (items, key) { return computeMergedItems(items || [], key || 'domestic'); };
+  window.__silgumMergedDomestic = function () { return computeMergedItems(S.domestic && S.domestic.items ? S.domestic.items : [], 'domestic'); };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
