@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.9)
+/* 실검위젯 웹 UI (web-2.0.10)
+ * - v2.0.10: 요약 섹션 분리(핵심 요약·주요 내용·함께 나온 소식)를 모델 분류 그대로 유지 + 상세 모달에 Gemini '실제 핵심 제목'(headline)과 원래 키워드 보조 표기
  * - v2.0.9: 국내 '전체' 통합 목록이 중복 병합 후 20건 미만이면 네이버 많이 본 뉴스 → 사회·경제 인기 이슈로 부족분을 보충해 항상 1~20위 표시
  * - v2.0.8: 카테고리 탭 → 네이버 섹션/스포츠/엔터 인기 이슈 TOP 20 + 동일 사건 중복 병합(그룹/규칙 폴백)
  * - v2.0.7: 상세 AI 요약 도착 후 '기타' 항목 자동 재분류(배지·필터 카운트 즉시 갱신) + 해외 문맥 번역 제목(koTitles, shooting→총격 사건)
@@ -23,7 +24,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.9';
+  var WEB_UI_VERSION = 'web-2.0.10';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -107,6 +108,23 @@
     // 느낌표를 걷어 낸 자리의 공백이 닫는 문장부호 앞에 남지 않게 한다(예: "우승 !" → "우승").
     t = t.replace(/\s+(?=[,.!?:;…)）」』\]”’"']|$)/g, '').trim();
     return t || orig;
+  }
+
+  /** v2.0.10 – Gemini 한 줄 제목(headline)이 원래 키워드와 의미상 다를 때만 표시용으로 고른다. */
+  function normTitleKey(s) {
+    return String(s == null ? '' : s).toLowerCase().replace(/[^0-9a-z가-힣]/g, '');
+  }
+  function meaningfulHeadline(headline, keyword) {
+    var hd = cleanDisplayTitle(String(headline == null ? '' : headline).trim());
+    var kw = cleanDisplayTitle(String(keyword == null ? '' : keyword).trim());
+    if (!hd || hd.length < 2) return '';
+    var nh = normTitleKey(hd), nk = normTitleKey(kw);
+    if (!nh) return '';
+    if (nh === nk) return '';
+    // 거의 같은 말(키워드에 수식어만 조금 붙은 정도)이거나 키워드의 부분이면 보조 제목을 띄우지 않는다.
+    if (nk && nh.indexOf(nk) >= 0 && nh.length - nk.length <= 2) return '';
+    if (nk && nk.indexOf(nh) >= 0) return '';
+    return hd;
   }
   function toast(msg) {
     var el = $('toast');
@@ -1408,10 +1426,18 @@
     var title = overseas ? ((st.item && st.item.koTitle) || (d && d.koTitle) || st.keyword) : (st.keyword || '');
     if (d && overseas) title = st.showOriginal ? st.keyword : (d.koTitle || st.keyword);
     if (overseas && !d && st.item && st.item.koTitle && !st.showOriginal) title = st.item.koTitle;
+    // v2.0.10 – 모호한 키워드를 Gemini의 실제 핵심 제목(headline)으로 보완하고 원래 키워드는 보조로 표기한다.
+    var dHeadline = (d && !(overseas && st.showOriginal)) ? meaningfulHeadline(d.headline, title) : '';
     var h = '<div class="sheet-card" role="dialog" aria-modal="true" aria-label="키워드 상세">' +
       '<div class="sheet-handle"></div>' +
       '<div class="detail-head">' +
-      '<div class="detail-title" id="detail-title">' + esc(cleanDisplayTitle(title)) + '</div>' +
+      '<div class="detail-title-col">' +
+      (dHeadline
+        ? '<div class="headline-label" id="detail-headline-label">실제 핵심 제목</div>' +
+          '<div class="detail-title" id="detail-title">' + esc(dHeadline) + '</div>' +
+          '<div class="detail-orig-keyword" id="detail-orig-keyword">원래 키워드 · ' + esc(cleanDisplayTitle(title)) + '</div>'
+        : '<div class="detail-title" id="detail-title">' + esc(cleanDisplayTitle(title)) + '</div>') +
+      '</div>' +
       (overseas ? '<button class="pill-toggle" id="detail-orig-toggle">' + (st.showOriginal ? '번역 보기' : '원문 보기') + '</button>' : '') +
       '<button class="close-btn" id="detail-close" aria-label="닫기">✕</button>' +
       '</div>';
@@ -2010,9 +2036,19 @@
     }
   }
 
+  /** v2.0.10 – 모델이 준 섹션 이름을 고정 3섹션으로 정규화한다(알 수 없는 헤더는 빈 문자열). */
+  function sumCanonSection(name) {
+    var s = String(name == null ? '' : name).replace(/\s+/g, ' ').trim();
+    if (s === '핵심 요약' || s === '주요 내용' || s === '함께 나온 소식') return s;
+    return '';
+  }
+
   /**
    * 네이티브 요약 텍스트를 다듬어 '## 핵심 요약 / ## 주요 내용 / ## 함께 나온 소식' 3섹션으로 다시 조립한다.
    * 남길 문장이 하나도 없으면 빈 문자열.
+   * v2.0.10 – 모델(Gemini)이 분류한 섹션을 섞어 재정렬하지 않고 그 섹션을 그대로 존중한다.
+   *          (핵심 요약 = 최신 단일 사건 리드 1줄, 주요 내용 = 주인공·핵심 전개 최대 4줄, 함께 나온 소식 = 곁가지)
+   *          단, '핵심 요약'에 후속·전망 문장만 있으면 주제의 사건 문장을 리드로 승격한다.
    */
   function sumProcessSummary(raw, keyword) {
     var text = raw == null ? '' : String(raw).trim();
@@ -2022,13 +2058,23 @@
     var section = '';
     var order = 0;
     var seen = {};
+    var skipHeadlineNext = false;
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
       if (!line) continue;
+      if (skipHeadlineNext) { skipHeadlineNext = false; continue; }
       if (line.charAt(0) === '#') {
-        section = line.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim();
+        var hdr = line.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim();
+        // v2.0.10 – 혹시 요약 본문에 남아 있는 '한 줄 제목' 헤더는 요약이 아니므로 건너뛴다.
+        if (!sumCanonSection(hdr) && /^(?:한\s*줄\s*제목|핵심\s*제목|실제\s*핵심\s*제목)\s*[:：]?/.test(hdr)) {
+          skipHeadlineNext = true;
+          continue;
+        }
+        section = hdr;
         continue;
       }
+      // v2.0.10 – 인라인 '한 줄 제목: …' 줄은 요약 불릿이 아니므로 건너뛴다.
+      if (/^[•\-·▪◦]?\s*\*{0,2}(?:한\s*줄\s*제목|핵심\s*제목|실제\s*핵심\s*제목)\*{0,2}\s*[:：]/.test(line)) continue;
       var body = line.replace(/^[•\-·▪◦]\s*/, '').trim();
       if (sumIsJunk(body)) continue;
       body = sumTidy(body);
@@ -2040,7 +2086,8 @@
       var ded = body.replace(/[\s\*•\-·.,!?"'“”‘’()\[\]]/g, '').toLowerCase();
       if (seen[ded]) continue;
       seen[ded] = true;
-      items.push({ text: body, section: section, order: order++, leadSection: section === '핵심 요약' });
+      var sec = sumCanonSection(section);
+      items.push({ text: body, section: sec, order: order++, leadSection: sec === '핵심 요약' });
     }
     if (!items.length) return '';
 
@@ -2087,7 +2134,7 @@
     }
     if (!items.length) return '';
 
-    // 2) 재정렬 – 사건·발생 문장이 리드, 후속·전망 문장은 뒤로
+    // 2) 점수·성격 분류 (섹션은 바꾸지 않는다)
     for (i = 0; i < items.length; i++) {
       var it = items[i];
       it.followup = sumIsFollowup(it.text);
@@ -2098,26 +2145,46 @@
       else it.bucket = 1;
     }
     function byScore(a, b2) { return (b2.score - a.score) || (a.order - b2.order); }
-    var bucket0 = [], bucket1 = [], bucket2 = [];
-    for (i = 0; i < items.length; i++) {
-      if (items[i].bucket === 0) bucket0.push(items[i]);
-      else if (items[i].bucket === 1) bucket1.push(items[i]);
-      else bucket2.push(items[i]);
+    function pickLead(pool) {
+      if (!pool || !pool.length) return null;
+      return pool.slice().sort(byScore)[0];
     }
-    bucket0.sort(byScore); bucket1.sort(byScore); bucket2.sort(byScore);
-    var ordered = bucket0.concat(bucket1, bucket2);
-    var lead = ordered.shift();
+    var summaryPool = [];
+    for (i = 0; i < items.length; i++) if (items[i].section === '핵심 요약') summaryPool.push(items[i]);
+    // 1) 모델의 '핵심 요약' 중 후속·어색 문장이 아닌 최고 점수 문장
+    var lead = pickLead(summaryPool.filter(function (x) { return !x.followup && !x.awkward; }));
+    // 2) 없으면 전체에서 후속·어색 문장이 아닌 사건 문장을 리드로 승격(예: 후속 문장만 핵심 요약에 있던 경우)
+    if (!lead) lead = pickLead(items.filter(function (x) { return !x.followup && !x.awkward; }));
+    // 3) 그래도 없으면 '핵심 요약' 최고 점수, 마지막으로 전체 최고 점수
+    if (!lead) lead = pickLead(summaryPool);
+    if (!lead) lead = pickLead(items);
+    if (!lead) return '';
+
+    var rest = [];
+    for (i = 0; i < items.length; i++) if (items[i] !== lead) rest.push(items[i]);
+    // v2.0.10 – 모델의 섹션 분류 유지: '함께 나온 소식'은 곁가지로, 나머지는 주인공·핵심 내용으로 최대 4줄.
+    var mainCandidates = [];
+    var extraCandidates = [];
+    for (i = 0; i < rest.length; i++) {
+      if (rest[i].section === '함께 나온 소식') extraCandidates.push(rest[i]);
+      else mainCandidates.push(rest[i]);
+    }
+    var mainOut = mainCandidates.slice(0, 4);
+    var overflow = mainCandidates.slice(4);
+    var extraOut = extraCandidates.concat(overflow);
+    var maxExtra = Math.max(0, 9 - 1 - mainOut.length);
+    if (extraOut.length > maxExtra) extraOut = extraOut.slice(0, maxExtra);
+
     var leadText = lead.text;
     if (leadText.indexOf('**') < 0) leadText = '**' + leadText + '**';
     var out = '## 핵심 요약\n• ' + leadText;
-    if (ordered.length) {
-      var mainCount = Math.min(4, ordered.length);
+    if (mainOut.length) {
       out += '\n\n## 주요 내용';
-      for (i = 0; i < mainCount; i++) out += '\n• ' + ordered[i].text;
-      if (mainCount < ordered.length) {
-        out += '\n\n## 함께 나온 소식';
-        for (i = mainCount; i < ordered.length; i++) out += '\n• ' + ordered[i].text;
-      }
+      for (i = 0; i < mainOut.length; i++) out += '\n• ' + mainOut[i].text;
+    }
+    if (extraOut.length) {
+      out += '\n\n## 함께 나온 소식';
+      for (i = 0; i < extraOut.length; i++) out += '\n• ' + extraOut[i].text;
     }
     return out;
   }
@@ -2732,10 +2799,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.6', versionCode: 18, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.7', versionCode: 19, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.6', latestVersion: '2.0.6',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.6/silgum-widget-v2.0.6.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.7', latestVersion: '2.0.7',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.7/silgum-widget-v2.0.7.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
@@ -2921,6 +2988,8 @@
       return {
         ok: true, keyword: keyword, scope: scope, country: country,
         lang: item.lang || '', koTitle: item.koTitle || keyword, whyKo: item.summary || '', contextLabel: extra.contextLabel || '',
+        // v2.0.10 – 데모에서도 모호한 키워드의 '실제 핵심 제목' 보완을 미리 볼 수 있게 한 건에 headline 을 넣는다.
+        headline: keyword === '진도 선박 충돌 사고' ? '진도 앞바다 화물선·어선 충돌' : '',
         item: item, hasNaverApi: !overseas && !IS_DEMO ? false : !overseas,
         apiNews: IS_DEMO ? apiNews : [], rssNews: rss, rssTotal: rss.length,
         articleUrl: (rss[0] && rss[0].url) || item.url || '',

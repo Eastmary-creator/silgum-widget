@@ -392,6 +392,11 @@ footer { margin-top: 18px; text-align: center; font-size: 10.5px; color: var(--t
 .sheet-handle { flex: none; width: 36px; height: 4px; border-radius: 3px; background: var(--handle); margin: 0 auto 4px; }
 .detail-head { display: flex; align-items: flex-start; gap: 4px; padding-top: 12px; }
 .detail-title { flex: 1; min-width: 0; font-size: 20px; font-weight: 800; line-height: 1.25; word-break: keep-all; overflow-wrap: anywhere; }
+/* web-2.0.10 – Gemini 실제 핵심 제목(headline) + 원래 키워드 보조 표기 */
+.detail-title-col { flex: 1; min-width: 0; }
+.headline-label { display: inline-block; margin-bottom: 3px; padding: 2px 7px; border-radius: 7px; background: var(--accent-soft, rgba(79, 70, 229, 0.12)); color: var(--accent, #4F46E5); font-size: 10.5px; font-weight: 800; letter-spacing: 0.01em; }
+.detail-title-col .detail-title { flex: none; }
+.detail-orig-keyword { margin-top: 4px; font-size: 12px; color: var(--text-sub); word-break: keep-all; overflow-wrap: anywhere; }
 .close-btn { flex: none; width: 38px; height: 36px; border-radius: 16px; font-size: 17px; color: var(--text-sub); }
 .close-btn:active { background: var(--surface-alt); }
 .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding-top: 10px; font-size: 11px; color: var(--text-sub); }
