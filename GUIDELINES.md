@@ -3,7 +3,7 @@
 이 문서는 상훈님이 스크린샷·메시지로 짚어 준 피드백을 모아 확정한 **실검위젯(Silgum Widget · `com.eastmary.silgum`)의 단일 기준**이다.
 앞으로 모든 버전 수정·배포는 이 가이드라인과 영구 회귀 테스트(`tests/regression/`)를 통과한 뒤에만 진행한다.
 
-- 최신 버전: **v2.0.7** (`versionCode 19`) · 웹 **web-2.0.10**
+- 최신 버전: **v2.0.8** (`versionCode 20`) · 웹 **web-2.0.11**
 - 공개 저장소: `Eastmary-creator/silgum-widget` (웹 UI = GitHub Pages, APK = Releases Latest)
 - 작업 경로: `/workspace/work/silgum-widget`
 - 영구 회귀 테스트: `tests/regression/regression_cases.json` + `tests/java/RegressionTest.java` + `tests/web/test_web_ui.py` + `tests/java/SummaryLiveTest.java`
@@ -29,7 +29,12 @@
 - 해외 키워드는 **문맥 기반 자연스러운 한글 번역**을 쓴다: `shooting` + 총격 기사 제목 → `총격 사건` (`촬영` 금지, `KeywordTranslator.contextualTitle` · `isMistranslation` · 다의어 사전 `AMBIGUOUS`), 번역 캐시 `translations_v2`, 해외 목록 캐시 `overseas_v2_`.
 - 모호하거나 낚시성인 키워드(예: `유재석, 가요제 난리`)는 상세 모달에서 Gemini가 뽑은 **`headline`(실제 핵심 제목 · 10~24자)** 으로 보완한다 (`web-2.0.10`):
   - 상단에 `실제 핵심 제목` 라벨 + headline 제목 + `원래 키워드 · {키워드}` 보조 표기를 보여 주고, headline 이 원래 키워드와 같거나 비어 있으면 기존처럼 키워드만 표시한다.
-  - headline 은 `한 줄 제목: …` 줄로 받아 본문 요약과 분리하며, 없거나 이상하면 빈 값으로 안전 폴백한다 (`GeminiClient.splitHeadline` · `cleanHeadline`).
+  - headline 은 `한 줄 제목: …` 줄로 받아 본문 요약과 분리하며, 없거나 이상하면 빈 값으로 안전 폴백한다 (`GeminiClient.splitHeadline` · `cleanHeadline`). 모델이 라벨 없이 첫 줄에 제목만 쓰고 다음 줄이 `## 핵심 요약`인 경우도 첫 줄을 headline 으로 구제한다(`v2.0.8`).
+- **목록 제목에도 실제 핵심 제목 즉시 반영 (`v2.0.8` · `web-2.0.11`)**: 우선순위 **상세 `SummaryCache` headline > 배치 분류 `shortTitle` > 원래 키워드**.
+  - `SilgumBridge.getTrends` 국내 목록 응답의 각 항목에 캐시된 `headline`(SummaryCache, 30분)·`shortTitle`(TopicCategoryCache, 24시간)을 함께 내려 보낸다.
+  - 같은 1회 Gemini 배치 분류 응답의 선택 필드 **`shortTitle`**: 인물명 단독(`이재명`), 낚시성·모호한 제목(`유재석 그날 난리`), 끝이 잘린 조각(`이틀째 최강 밤사이 강한`)은 기사 힌트(`sampleTitle`·`titles`·`snippet`)를 참고해 자연스러운 한국어 핵심 제목(10~24자)을 쓰고, 이미 명확한 제목은 `""`. 추가 Gemini 호출 0회로 목록에 반영하며 24시간 캐시(`topic_category_v1`의 `st`)한다. 구버전 캐시(shortTitle 판정 전)는 다음 배치 1회에 카테고리·그룹·shortTitle을 함께 새로 받는다.
+  - 목록 행은 핵심 제목을 메인으로, 원래 키워드는 작고 연한 한 줄 `원래 키워드 · {원래 키워드}`(`.kw-orig`)로 보여 준다. 의미상 다르지 않으면(같은 말이거나 수식어만 조금 붙음) 원래 키워드만 표시해 혼동·레이아웃 깨짐을 막는다.
+  - 상세 모달의 headline 이 비어 있으면 배치 `shortTitle` 로 보완한다. 상세 headline 이 도착하면 목록 제목도 즉시 `headline` 우선으로 갱신한다.
 - 해외 중복 제목은 1줄만 남긴다 (`sumSimilarFacts`, 예: `Anya Taylor-Joy` 제목 3줄 → 1줄).
 
 ## 3. 요약 — 주인공·최신 사건 우선
@@ -51,7 +56,10 @@
 
 - 고정 9개: `정치 · 스포츠 · 연예 · 사회 · 경제 · IT·과학 · 국제 · 생활 · 기타` (항목당 정확히 1개).
 - 억지 `기타` 금지: 일반 상식·문맥을 살려 분류(`울브스 대 스완지 시티` → 스포츠, `신의 구슬` + JTBC 토일드라마 → 연예). 정말 판단 불가할 때만 `기타`.
-- 목록 시점에 `기타`였더라도 상세 `AI 요약`이 도착하면 `force` 재분류로 **헤더 배지·뒤쪽 목록 배지·필터 카운트를 즉시 갱신**한다(`maybeUpgradeCategoryFromDetail`). Gemini 성공 결과만 `topic_category_v1`(24h) 캐시.
+- **상세 `AI 요약` 도착 후 재분류 (`v2.0.8`)**: 목록 시점에 카테고리가 `기타`였거나 상세 **`AI 요약`**이 도착하면 `force` 재분류로 **헤더 배지·뒤쪽 목록 배지·필터 카운트를 즉시 갱신**한다(`maybeUpgradeCategoryFromDetail`). `이재명`처럼 잘못 `경제`/`사회`로 분류된 **비-기타도** `핵심 요약 + 주요 내용` 맥락으로 바로잡는다.
+  - 재분류 Gemini 호출은 **요약당 1회**: 결과를 `summary_reclass_v1`(30분 = AI 요약 캐시와 동일)에 기록해 같은 요약으로 다시 열면 재호출하지 않는다(`TopicClassifier.getReclass/putReclass` · `TopicCategoryCache`).
+  - Gemini 성공 결과만 `topic_category_v1`(24h)·`summary_reclass_v1` 캐시. 키가 없거나 실패한 규칙 폴백은 맥락으로 더 구체적인 카테고리가 나올 때만 캐시 카테고리를 대체한다(규칙 결과 자체는 미캐싱).
+- **프롬프트 분류 규칙 (`v2.0.8`)**: 대통령·여야·국회·정당·탄핵·국정과제·공공기관 지방이전 공방은 `경제`가 아니라 **반드시 `정치`**. 인물명 단독(`이재명`)이어도 주변 기사가 정치 이슈면 `정치`로 분류한다.
 - 국내 카테고리별 탭: 네이버 공식 섹션·스포츠·연예 인기 이슈 **TOP 20** (`fetchCategoryRanking`, 8분 캐시). 해외는 같은 배치 호출로 문맥 번역 제목(`koTitles`)도 받는다.
 
 ## 5. 배포·검증 원칙
@@ -79,6 +87,7 @@
 | 2026-12-27 | web-2.0.9 | "전체카테고리도 20위까지 채워줘" | 부족분 네이버 많이 본 뉴스 → 사회 → 경제 보충, 중복 0 | REG-8 |
 | 2026-12-27 | v2.0.7 / web-2.0.10 | ① `김영희 KBS 대상 수상` — `살림하는 남자들`이 주요 내용, 무대 소감이 함께 나온 소식 ② `인도` — 관심도 0·9.6% 하락인데 노출, 2024년 KIC·무관 기사 5개 혼합 ③ `유재석, 가요제 난리` — 이소라 상금 해프닝이 함께 나온 소식으로 밀림, 모호한 제목 | 요약 섹션 분리 원칙(프롬프트+웹 섹션 유지), `headline` 한 줄 제목, 단독 국가명·관심도 0 구글 단독 제외, 2024년 기사 배제 | REG-7·REG-9 · SummaryLiveTest(실호출) |
 | 2026-12-27 | v2.0.7 | "가이드라인으로 만들어줘 … 회귀 테스트로 묶어줘. 추가 요구마다 거기에 추가" | `GUIDELINES.md` + 영구 회귀 세트(`tests/regression/` · `RegressionTest` · `SummaryLiveTest` · `summary_live_v207.json`) | 전체 14 suites |
+| 2026-12-27 | v2.0.8 / web-2.0.11 | ① `이재명` — 카테고리 `경제` 오분류 + 제목이 `이재명` 3글자 단독 ② `유재석 그날 난리` — 상세는 `이소라 가요제 상금 분실 해프닝 전말`인데 목록은 그대로 ③ `이틀째 최강 밤사이 강한` — 상세는 `전국 이틀째 최강 한파와 폭설로 피해 확산`인데 목록은 잘린 조각 | 목록 제목에도 실제 핵심 제목 즉시 반영(`headline` > `shortTitle` > 원래 키워드 · `원래 키워드 · …` 보조) · 상세 AI 요약 후 비-기타도 재분류(`summary_reclass_v1` 요약당 1회) · 정치 분류 규칙 강화 · 라벨 없는 첫 줄 제목 구제 | REG-10 · REG-11 · SummaryLiveTest(실호출) |
 
 ---
 
@@ -86,11 +95,11 @@
 
 - **실행 한 줄**: `bash tests/regression/run_regression.sh` (전체: 오프라인 Java 10종 + 실호출·실네트워크 3종 + Playwright 웹 UI)
 - **빠른 오프라인**: `bash tests/regression/run_regression.sh --offline`
-- **매니페스트**: `tests/regression/regression_cases.json` — `REG-1`~`REG-9` 각 항목의 입력·기대·`coveredBy` 매핑.
+- **매니페스트**: `tests/regression/regression_cases.json` — `REG-1`~`REG-11` 각 항목의 입력·기대·`coveredBy` 매핑(11 groups · 30 cases).
 - **구성**
-  - `tests/java/RegressionTest.java`: 9개 가이드라인의 핵심 로직을 오프라인으로 재검증(36 checks).
-  - `tests/java/SummaryLiveTest.java`: 금고 `GEMINI_API_KEY` + NAVER 키로 `김영희 KBS 대상 수상` · `유재석, 가요제 난리` · `인도 기업` 실제 요약 검증. 결과 fixture 는 `tests/fixtures/summary_live_v207.json`(갱신: `… SummaryLiveTest tests/fixtures save`).
-  - `tests/web/test_web_ui.py`: Playwright 웹 UI 회귀(기존 222 + v2.0.10 22 = 244 checks). 실제 Gemini 출력 fixture 로 섹션 분리·headline UI·데모까지 검증.
+  - `tests/java/RegressionTest.java`: 가이드라인의 핵심 로직을 오프라인으로 재검증(54 checks · v2.0.8 REG-10/REG-11 18 checks 포함).
+  - `tests/java/SummaryLiveTest.java`: 금고 `GEMINI_API_KEY` + NAVER 키로 `김영희 KBS 대상 수상` · `유재석, 가요제 난리` · `인도 기업` 실제 요약 + v2.0.8 `이재명` 실호출 요약(headline)·배치 분류(정치)·shortTitle 검증(28 checks). 결과 fixture 는 `tests/fixtures/summary_live_v207.json` · `tests/fixtures/summary_live_v208.json`(갱신: `… SummaryLiveTest tests/fixtures save`).
+  - `tests/web/test_web_ui.py`: Playwright 웹 UI 회귀(v2.0.10 244 + v2.0.11 26 = **270 checks**). 실제 Gemini 출력 fixture 로 섹션 분리·headline UI·목록 핵심 제목(`headline`/`shortTitle`/원래 키워드 보조)·비-기타 재분류(`이재명` 경제→정치)·데모까지 검증.
   - 기존 회귀: `SummaryTest` · `TopicClassifierTest` · `TrendDirectionTest` · `WidgetRefreshPolicyTest` · `WidgetSizingTest` · `KeywordTranslatorTest` · `ImageExtractTest` · `AppUpdateTest` · `NaverApiHubTest` · `CoreLiveTest` · `CategoryRankingTest`.
 - **새 요구를 받으면**
   1. 이 문서 §6 표에 날짜·버전·피드백·반영·회귀 번호를 한 줄 추가한다.

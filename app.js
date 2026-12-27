@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.10)
+/* 실검위젯 웹 UI (web-2.0.11)
+ * - v2.0.11 (v2.0.8): 목록 제목에도 실제 핵심 제목(headline/shortTitle) 즉시 반영(원래 키워드 보조 표기) + 상세 AI 요약 후 비-기타 오분류도 재분류
  * - v2.0.10: 요약 섹션 분리(핵심 요약·주요 내용·함께 나온 소식)를 모델 분류 그대로 유지 + 상세 모달에 Gemini '실제 핵심 제목'(headline)과 원래 키워드 보조 표기
  * - v2.0.9: 국내 '전체' 통합 목록이 중복 병합 후 20건 미만이면 네이버 많이 본 뉴스 → 사회·경제 인기 이슈로 부족분을 보충해 항상 1~20위 표시
  * - v2.0.8: 카테고리 탭 → 네이버 섹션/스포츠/엔터 인기 이슈 TOP 20 + 동일 사건 중복 병합(그룹/규칙 폴백)
@@ -14,7 +15,7 @@
  *     getTrends(reqId, scope, source, force)
  *     getKeywordDetail(reqId, keyword, scope, country, sourceUrl, extraJson)  → 사진은 __silgumPhoto(reqId, json|null)
  *     fetchDeepAnalysis(reqId, keyword, scope, country, sourceUrl, extraJson)  → 상세 내용 분석(심층 분석)
- *     classifyKeywords(reqId, itemsJson, scope, geo)  → { ok, source, categories:{ 키워드: 카테고리 }, groups:{ 키워드: 그룹id }, koTitles:{ 키워드: 한국어 제목 } (해외) }
+ *     classifyKeywords(reqId, itemsJson, scope, geo)  → { ok, source, categories:{ 키워드: 카테고리 }, groups:{ 키워드: 그룹id }, shortTitles:{ 키워드: 짧은 핵심 제목 } (국내), koTitles:{ 키워드: 한국어 제목 } (해외) }
  *     fetchCategoryRanking(reqId, category, force)   → { ok, category, source, items:[{rank,title,keyword,press,url,badges}], count }
  *     translateKeyword(reqId, text, from, to)
  *     getSettings(reqId) / saveSettings(reqId, json) / testGemini(reqId)
@@ -24,7 +25,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.10';
+  var WEB_UI_VERSION = 'web-2.0.11';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -125,6 +126,48 @@
     if (nk && nh.indexOf(nk) >= 0 && nh.length - nk.length <= 2) return '';
     if (nk && nk.indexOf(nh) >= 0) return '';
     return hd;
+  }
+  // ---------------------------------------------------------------- v2.0.11 목록 핵심 제목(headline/shortTitle)
+  // 우선순위: 상세 SummaryCache headline > 배치 분류 shortTitle > 원래 displayTitle.
+  // 실제 핵심 제목이 원래 키워드와 의미상 다를 때만 메인 제목으로 쓰고, 원래 키워드는 작게 보조 표기한다.
+  function titleEntryFor(key, keyword) {
+    var m = S.titles && S.titles[key];
+    return (m && keyword && m[keyword]) || null;
+  }
+  function setTitleEntry(key, keyword, field, value) {
+    if (!key || !keyword || !value) return false;
+    var v = String(value).trim();
+    if (!v) return false;
+    if (!S.titles[key]) S.titles[key] = {};
+    var e = S.titles[key][keyword] || (S.titles[key][keyword] = { headline: '', shortTitle: '' });
+    if (e[field] === v) return false;
+    e[field] = v;
+    return true;
+  }
+  /** 목록에 이미 알고 있는 핵심 제목을 반영한다(getTrends domestic 응답의 headline·shortTitle). */
+  function ingestListTitles(items) {
+    (items || []).forEach(function (it) {
+      if (!it || !it.keyword) return;
+      if (it.headline) setTitleEntry('domestic', it.keyword, 'headline', it.headline);
+      if (it.shortTitle) setTitleEntry('domestic', it.keyword, 'shortTitle', it.shortTitle);
+    });
+  }
+  function listTitleFor(key, keyword) {
+    var orig = cleanDisplayTitle(keyword);
+    var e = titleEntryFor(key, keyword);
+    if (e) {
+      var hd = meaningfulHeadline(e.headline, keyword);
+      if (hd) return { title: hd, orig: orig, source: 'headline' };
+      var st = meaningfulHeadline(e.shortTitle, keyword);
+      if (st) return { title: st, orig: orig, source: 'shortTitle' };
+    }
+    return { title: orig, orig: '', source: '' };
+  }
+  /** 국내 목록 행 제목 줄: 핵심 제목이 있으면 메인 제목 + `원래 키워드 · {원래 키워드}` 보조 표기. */
+  function kwLineHtml(key, keyword, cat) {
+    var ti = listTitleFor(key, keyword);
+    return '<span class="kw-line"><span class="kw"' + (ti.source ? ' data-title-source="' + ti.source + '"' : '') + '>' + esc(ti.title) + '</span>' + catBadgeHtml(cat) + '</span>' +
+      (ti.orig ? '<span class="kw-orig">원래 키워드 · ' + esc(ti.orig) + '</span>' : '');
   }
   function toast(msg) {
     var el = $('toast');
@@ -228,6 +271,8 @@
     cats: { domestic: {}, US: {}, JP: {}, GB: {} },
     // v2.0.8 – 같은 실제 사건 group 맵(키워드→그룹id) · 카테고리별 인기 이슈 TOP 20 상태
     groups: { domestic: {}, US: {}, JP: {}, GB: {} },
+    // v2.0.11 – 목록 제목 보정 맵(키워드→{headline, shortTitle}). 우선순위: headline > shortTitle > 원래 키워드
+    titles: { domestic: {}, US: {}, JP: {}, GB: {} },
     catRank: {},
     catLoading: {},
     catTried: {},
@@ -300,6 +345,7 @@
       } else if (!S.domestic) {
         S.domestic = { items: [], naverTop: [], errors: {}, updatedAt: 0 };
       }
+      if (S.domestic && S.domestic.items) ingestListTitles(S.domestic.items);
       if (S.tab === 'domestic') renderDomestic();
       updateHeader();
       maybePendingKeywordAfterLoad();
@@ -831,8 +877,12 @@
           if (t) titles.push(String(t));
         });
       }
-      return { keyword: it.keyword, koTitle: it.koTitle || '', summary: it.summary || '', titles: titles, lang: it.lang || '' };
+      // v2.0.11 – 기사 제목 힌트(sampleTitle·snippet)도 함께 넘겨 shortTitle·카테고리 정확도를 높인다(추가 호출 0회).
+      var sampleTitle = titles.length ? titles[0] : (it.title || '');
+      return { id: 0, keyword: it.keyword, koTitle: it.koTitle || '', summary: it.summary || '', titles: titles,
+        sampleTitle: sampleTitle, snippet: it.summary || sampleTitle, lang: it.lang || '' };
     });
+    payload.forEach(function (p, i) { p.id = i + 1; });
     batch.forEach(function (it) { tried[it.keyword] = true; });
     call('classifyKeywords', JSON.stringify(payload), scope === 'overseas' ? 'overseas' : 'domestic', scope === 'overseas' ? (geo || S.geo) : '')
       .then(function (res) {
@@ -840,6 +890,8 @@
         var cats = res && res.ok && res.categories ? res.categories : null;
         var grs = res && res.ok && res.groups ? res.groups : null;
         var kos = res && res.ok && res.koTitles ? res.koTitles : null;
+        // v2.0.11 – 모호/절단 제목 정돈용 짧은 핵심 제목(shortTitle)을 목록 행에 반영한다.
+        var sts = res && res.ok && res.shortTitles ? res.shortTitles : null;
         if (cats) {
           Object.keys(cats).forEach(function (kw) {
             var c = normalizeCat(cats[kw]);
@@ -852,8 +904,13 @@
             if ((typeof g === 'string' || typeof g === 'number') && String(g).trim()) S.groups[key][kw] = String(g).trim();
           });
         }
+        if (scope === 'domestic' && sts) {
+          Object.keys(sts).forEach(function (kw) {
+            if (typeof sts[kw] === 'string' && sts[kw].trim()) setTitleEntry(key, kw, 'shortTitle', sts[kw]);
+          });
+        }
         if (scope === 'overseas' && kos) applyOverseasKoTitles(geo, kos);
-        if ((cats || grs) && S.tab === scope && (scope !== 'overseas' || S.geo === (geo || S.geo))) rerenderCurrent();
+        if ((cats || grs || sts) && S.tab === scope && (scope !== 'overseas' || S.geo === (geo || S.geo))) rerenderCurrent();
         if (S.catAgain[key]) {
           S.catAgain[key] = false;
           ensureCategories(scope, geo);
@@ -886,6 +943,9 @@
   /**
    * v2.0.7 – 상세 AI 요약이 도착하면 카테고리가 '기타'이거나 비어 있는 항목을
    * 이제 확보된 요약 본문 + 기사 제목 맥락으로 다시 분류해 상세 헤더·뒤쪽 목록 배지·필터 카운트를 즉시 갱신한다.
+   * v2.0.11 – 'AI 요약'이 도착하면 '기타'뿐 아니라 잘못 분류된 비-기타(예: 이재명 경제)도 재분류하고,
+   *           요약의 실제 핵심 제목(headline)과 재분류 shortTitle 을 목록 행 제목에도 바로 반영한다.
+   *           (요약당 1회 재분류는 네이티브 summary_reclass_v1 캐시가 보장한다.)
    */
   function maybeUpgradeCategoryFromDetail(state) {
     if (!state || !state.detail || !state.detail.ok) return;
@@ -894,10 +954,15 @@
     var key = catsKey(scope, geo);
     var kw = state.keyword;
     if (!kw) return;
-    var cur = catOf(scope, geo, kw);
-    if (cur && cur !== '기타') return;
-    if (state.catUpgrading) return;
     var d = state.detail;
+    // v2.0.11 – 상세 AI 요약의 실제 핵심 제목(headline)을 목록 제목에도 즉시 반영한다.
+    var headChanged = false;
+    if (scope === 'domestic' && d.headline) headChanged = setTitleEntry(key, kw, 'headline', d.headline);
+    if (headChanged && S.tab === scope) rerenderCurrent();
+    var cur = catOf(scope, geo, kw);
+    var aiSummary = d.summaryTag === 'AI 요약';
+    if (!aiSummary && cur && cur !== '기타') return;
+    if (state.catUpgrading) return;
     var summary = d.summaryPlain || d.summaryKo || '';
     if (summary.length > 900) summary = summary.substring(0, 900);
     var titles = [];
@@ -914,10 +979,13 @@
     if (!summary && !titles.length) return;
     state.catUpgrading = true;
     var payload = [{
+      id: 1,
       keyword: kw,
       koTitle: d.koTitle || (state.item && state.item.koTitle) || '',
       summary: summary,
       titles: titles,
+      sampleTitle: titles[0] || '',
+      snippet: summary || titles[0] || '',
       lang: d.lang || (state.item && state.item.lang) || '',
       force: true
     }];
@@ -931,6 +999,10 @@
           if (!S.cats[key]) S.cats[key] = {};
           if (S.cats[key][kw] !== newCat) { S.cats[key][kw] = newCat; changed = true; }
           if (S.catTried[key]) S.catTried[key][kw] = true;
+        }
+        // v2.0.11 – 재분류 응답의 shortTitle 도 목록 제목에 반영
+        if (scope === 'domestic' && res.shortTitles && typeof res.shortTitles[kw] === 'string' && res.shortTitles[kw].trim()) {
+          if (setTitleEntry(key, kw, 'shortTitle', res.shortTitles[kw])) changed = true;
         }
         if (scope === 'overseas' && res.koTitles && typeof res.koTitles[kw] === 'string' && res.koTitles[kw].trim()) {
           var ko = res.koTitles[kw].trim();
@@ -1060,7 +1132,7 @@
         var idx = it._origIdx != null ? it._origIdx : 0;
         lh += '<button class="row-card" data-kind="domestic" data-idx="' + idx + '">' +
           '<span class="rank' + (it.rank <= 3 ? ' top' : '') + '">' + esc(it.rank) + '</span>' +
-          '<span class="row-mid"><span class="kw-line"><span class="kw">' + esc(cleanDisplayTitle(it.keyword)) + '</span>' + catBadgeHtml(c) + '</span>' +
+          '<span class="row-mid">' + kwLineHtml('domestic', it.keyword, c) +
           (it.summary ? '<span class="kw-summary">' + esc(it.summary) + '</span>' : '') + badgeHtml(it.badges) + '</span>' +
           (it.rising ? '<span class="rising">↑</span>' : '') + '<span class="chev">›</span></button>';
       });
@@ -1130,7 +1202,7 @@
         h += '<button class="row-card backfill" data-kind="backfill" data-idx="' + bIdx + '" data-backfill="' + esc(it._backfillSource || 'naver') + '" data-backfill-label="' + esc(bLabel) + '">' +
           '<span class="rank' + (it.rank <= 3 ? ' top' : '') + '">' + esc(it.rank) + '</span>' +
           '<span class="row-mid">' +
-          '<span class="kw-line"><span class="kw">' + esc(cleanDisplayTitle(it.keyword)) + '</span>' + catBadgeHtml(cat) + '</span>' +
+          kwLineHtml('domestic', it.keyword, cat) +
           (it.press ? '<span class="kw-summary">' + esc(it.press) + '</span>' : '') +
           badgeHtml(it.badges) +
           '</span>' +
@@ -1142,7 +1214,7 @@
       h += '<button class="row-card" data-kind="domestic" data-idx="' + idx + '">' +
         '<span class="rank' + (it.rank <= 3 ? ' top' : '') + '">' + esc(it.rank) + '</span>' +
         '<span class="row-mid">' +
-        '<span class="kw-line"><span class="kw">' + esc(cleanDisplayTitle(it.keyword)) + '</span>' + catBadgeHtml(cat) + '</span>' +
+        kwLineHtml('domestic', it.keyword, cat) +
         (it.summary ? '<span class="kw-summary">' + esc(it.summary) + '</span>' : '') +
         badgeHtml(it.badges) +
         '</span>' +
@@ -1428,6 +1500,11 @@
     if (overseas && !d && st.item && st.item.koTitle && !st.showOriginal) title = st.item.koTitle;
     // v2.0.10 – 모호한 키워드를 Gemini의 실제 핵심 제목(headline)으로 보완하고 원래 키워드는 보조로 표기한다.
     var dHeadline = (d && !(overseas && st.showOriginal)) ? meaningfulHeadline(d.headline, title) : '';
+    // v2.0.11 – 요약 headline 이 비어 있으면 배치 분류 shortTitle 로 보완한다(국내).
+    if (!dHeadline && d && !overseas) {
+      var dTe = titleEntryFor('domestic', st.keyword);
+      if (dTe) dHeadline = meaningfulHeadline(dTe.shortTitle, title);
+    }
     var h = '<div class="sheet-card" role="dialog" aria-modal="true" aria-label="키워드 상세">' +
       '<div class="sheet-handle"></div>' +
       '<div class="detail-head">' +
@@ -2799,10 +2876,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.7', versionCode: 19, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.8', versionCode: 20, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.7', latestVersion: '2.0.7',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.7/silgum-widget-v2.0.7.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.8', latestVersion: '2.0.8',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.8/silgum-widget-v2.0.8.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
