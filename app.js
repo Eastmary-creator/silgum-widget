@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.8)
+/* 실검위젯 웹 UI (web-2.0.9)
+ * - v2.0.9: 국내 '전체' 통합 목록이 중복 병합 후 20건 미만이면 네이버 많이 본 뉴스 → 사회·경제 인기 이슈로 부족분을 보충해 항상 1~20위 표시
  * - v2.0.8: 카테고리 탭 → 네이버 섹션/스포츠/엔터 인기 이슈 TOP 20 + 동일 사건 중복 병합(그룹/규칙 폴백)
  * - v2.0.7: 상세 AI 요약 도착 후 '기타' 항목 자동 재분류(배지·필터 카운트 즉시 갱신) + 해외 문맥 번역 제목(koTitles, shooting→총격 사건)
  * - v2.0.6: 항목 제목 옆 카테고리 pill 배지 + 국내/해외 탭 바로 아래 카테고리 필터 탭 바(전체 + 개수)
@@ -22,7 +23,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.8';
+  var WEB_UI_VERSION = 'web-2.0.9';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -212,7 +213,10 @@
     catRank: {},
     catLoading: {},
     catTried: {},
-    catAgain: {}
+    catAgain: {},
+    // v2.0.9 – 국내 '전체' 부족분 보충 목록(렌더 결과) · 보충용 카테고리 랭킹 자동 요청 여부
+    backfillDomestic: [],
+    backfillTried: {}
   };
 
   // ---------------------------------------------------------------- theme
@@ -290,6 +294,7 @@
     var forced = force !== false;
     // v2.0.6 – 새로고침 때 실패했던 카테고리 분류도 다시 시도한다(성공한 키워드는 cats 에 남아 재요청하지 않음).
     if (forced) S.catTried[currentListKey()] = {};
+    if (forced && S.tab === 'domestic' && !isOfficialCat(S.catFilter)) S.backfillTried = {};
     if (S.tab === 'overseas') loadTrends('overseas', S.geo, forced);
     else if (isOfficialCat(S.catFilter)) ensureCategoryRanking(S.catFilter, forced);
     else loadTrends('domestic', '', forced);
@@ -400,7 +405,7 @@
   // ---------------------------------------------------------------- v2.0.8 같은 사건 병합
   // Java Aggregator.sameEventCluster 와 같은 보수적 규칙. Gemini 그룹(group)이 없거나 실패했을 때만 쓴다.
   var EVENT_STOP = {};
-  ('방문 둘러보는 둘러본 찾은 공개 발표 논란 오늘 내일 어제 속보 단독 종합 사진 영상 기사 뉴스 현장 상황 소식 화제 이슈 사건 사고 '
+  ('방문 둘러보는 둘러본 찾은 공개 발표 논란 오늘 내일 어제 속보 단독 종합 사진 영상 기사 뉴스 현장 상황 소식 화제 이슈 인기 사건 사고 '
     + '결과 승리 패배 우승 준우승 결승 대결 맞대결 대 vs v 인터뷰 화보 공식 확정 발언 입장 반응 전망 분석 정리 종영 첫방 방영 '
     + '출연 컴백 신곡 앨범 티저 예고 공연 콘서트 시상식 수상 후보 투표 라인업 명단 발표회 기자회견 회견 경기 중계 시즌 리그 '
     + '프로야구 축구 야구 농구 배구 골프 테니스 선수 감독 대표팀 국가대표 친선경기 개막')
@@ -566,6 +571,132 @@
     out.forEach(function (r, i) { r.rank = i + 1; });
     return out;
   }
+
+  // ---------------------------------------------------------------- v2.0.9 국내 '전체' 20위 채우기(부족분 보충)
+  // 중복 병합 후 20건 미만이면 ① 네이버 많이 본 뉴스(naverTop) ② 사회·경제 인기 이슈 TOP 20(이미 불러온 것)
+  // 순서로 후보를 골라 기존 항목·서로 중복되지 않는 것만 채운다. 자동 추가 요청은 사회→경제 최대 2개 섹션.
+  var BACKFILL_LIMIT = 20;
+  var BACKFILL_CATS = ['사회', '경제'];
+  function normDupText(s) {
+    return String(s == null ? '' : s).toLowerCase().replace(/[^0-9a-z가-힣]/g, '');
+  }
+  function backfillRefs(merged) {
+    var refs = { keywords: [], news: [], urls: {} };
+    (merged || []).forEach(function (it) {
+      if (!it) return;
+      if (it.keyword && refs.keywords.indexOf(it.keyword) < 0) refs.keywords.push(it.keyword);
+      (it.mergedKeywords || []).forEach(function (k) { if (k && refs.keywords.indexOf(k) < 0) refs.keywords.push(k); });
+      if (it.url) refs.urls[it.url] = true;
+      (it.news || []).forEach(function (n) {
+        if (!n) return;
+        if (n.title) refs.news.push(n.title);
+        if (n.url) refs.urls[n.url] = true;
+      });
+    });
+    // Gemini group: 이미 병합된 사건과 같은 그룹에 속한 키워드도 중복 비교 대상에 넣는다.
+    var gmap = (S.groups && S.groups.domestic) || {};
+    var usedGroups = {};
+    (merged || []).forEach(function (it) {
+      ((it && it.mergedKeywords) || (it && it.keyword ? [it.keyword] : [])).forEach(function (k) {
+        if (gmap[k]) usedGroups[String(gmap[k])] = true;
+      });
+    });
+    Object.keys(gmap).forEach(function (k) {
+      if (usedGroups[String(gmap[k])] && refs.keywords.indexOf(k) < 0) refs.keywords.push(k);
+    });
+    return refs;
+  }
+  function isBackfillDuplicate(title, url, refs) {
+    var nt = normDupText(title);
+    if (!nt) return true;
+    if (url && refs.urls[url]) return true;
+    for (var i = 0; i < refs.keywords.length; i++) {
+      var kw = refs.keywords[i];
+      var nk = normDupText(kw);
+      if (!nk) continue;
+      if (nt === nk) return true;
+      if (nk.length >= 3 && nt.length >= 6 && nt.indexOf(nk) >= 0) return true;
+      if (nt.length >= 3 && nk.length >= 6 && nk.indexOf(nt) >= 0) return true;
+      if (sameEventCluster(title, kw)) return true;
+    }
+    for (var j = 0; j < refs.news.length; j++) {
+      var ntitle = normDupText(refs.news[j]);
+      if (!ntitle) continue;
+      if (nt === ntitle) return true;
+      if (ntitle.length >= 8 && nt.indexOf(ntitle) >= 0) return true;
+      if (nt.length >= 8 && ntitle.indexOf(nt) >= 0) return true;
+      if (sameEventCluster(title, refs.news[j])) return true;
+    }
+    return false;
+  }
+  function backfillCandidates(d) {
+    var out = [], seen = {};
+    function push(source, title, press, url, cat) {
+      if (!title) return;
+      var k = source + '|' + normDupText(title) + '|' + (url || '');
+      if (seen[k]) return;
+      seen[k] = true;
+      out.push({ source: source, title: String(title), press: press || '', url: url || '', cat: cat || '' });
+    }
+    (d && d.naverTop ? d.naverTop : []).forEach(function (a) {
+      if (a && a.title) push('naver', a.title, a.press, a.url, '');
+    });
+    BACKFILL_CATS.forEach(function (c) {
+      var st = S.catRank[c];
+      if (!st || !st.ok || !st.items || !st.items.length) return;
+      st.items.forEach(function (it) {
+        if (it && (it.keyword || it.title)) push('category', it.keyword || it.title, it.press, it.url, c);
+      });
+    });
+    return out;
+  }
+  /**
+   * v2.0.9 – 병합 후 20건이 안 될 때 부족분(20 - K)만큼 보충 항목을 만든다.
+   * 반환 항목은 기존 '전체' 행과 같은 모양(rank·keyword·badges·summary·press·url)이며
+   * 클릭 시 기존 상세 모달을 그대로 연다.
+   */
+  function computeBackfillItems(merged, d) {
+    merged = merged || [];
+    var need = BACKFILL_LIMIT - merged.length;
+    if (need <= 0) return [];
+    var refs = backfillRefs(merged);
+    var out = [];
+    backfillCandidates(d).forEach(function (c) {
+      if (out.length >= need) return;
+      if (isBackfillDuplicate(c.title, c.url, refs)) return;
+      refs.keywords.push(c.title);
+      if (c.url) refs.urls[c.url] = true;
+      out.push({
+        keyword: c.title,
+        rank: merged.length + out.length + 1,
+        badges: ['뉴스'],
+        press: c.press,
+        url: c.url,
+        summary: '',
+        _backfill: true,
+        _backfillSource: c.source,
+        _backfillCat: c.cat
+      });
+    });
+    return out;
+  }
+  /** 보충 후보가 아직 부족하면 사회 → 경제 순서로 캐시된 카테고리 랭킹을 자동 요청한다(최대 2개, 실패 시 조용히 중단). */
+  function ensureBackfillRankings(merged, d) {
+    if (!d || !merged) return;
+    var have = merged.length + computeBackfillItems(merged, d).length;
+    if (have >= BACKFILL_LIMIT) return;
+    for (var i = 0; i < BACKFILL_CATS.length; i++) {
+      var c = BACKFILL_CATS[i];
+      if (merged.length + computeBackfillItems(merged, d).length >= BACKFILL_LIMIT) return;
+      var st = S.catRank[c];
+      if (st && st.ok && st.items && st.items.length) continue; // 이미 후보로 썼는데도 부족 → 다음 섹션
+      if (st && st.loading) return;
+      if (S.backfillTried[c]) continue;
+      S.backfillTried[c] = true;
+      ensureCategoryRanking(c, false);
+      return; // 하나 요청 후 결과가 오면 다시 계산해 부족하면 다음 섹션으로
+    }
+  }
   function catCountsFor(items, key) {
     var counts = {};
     var map = S.cats[key] || {};
@@ -648,6 +779,12 @@
   function ensureCategories(scope, geo) {
     var key = catsKey(scope, geo);
     var items = catItemsFor(scope, geo);
+    // v2.0.9 – 국내 '전체'에 보충된 항목(뉴스 제목)도 카테고리 배지·필터 집계를 위해 함께 분류한다.
+    if (scope === 'domestic' && S.domestic && S.domestic.items && S.domestic.items.length) {
+      var mergedDom = computeMergedItems(S.domestic.items, 'domestic');
+      var bfDom = computeBackfillItems(mergedDom, S.domestic);
+      if (bfDom.length) items = items.concat(bfDom);
+    }
     if (!items.length) return;
     if (!S.cats[key]) S.cats[key] = {};
     if (!S.groups[key]) S.groups[key] = {};
@@ -841,11 +978,12 @@
           error: (res && res.error) || '불러오지 못했어요'
         });
       }
-      if (S.tab === 'domestic' && S.catFilter === c) renderDomestic();
+      // v2.0.9 – 보충용으로 불러온 사회·경제 랭킹이 도착하면 '전체' 목록도 다시 그린다(부족하면 다음 섹션 요청).
+      if (S.tab === 'domestic' && (S.catFilter === c || (S.catFilter === '전체' && BACKFILL_CATS.indexOf(c) >= 0))) renderDomestic();
     }, function () {
       var oldItems = prev && prev.items && prev.items.length ? prev.items : null;
       S.catRank[c] = Object.assign({}, prev, { loading: false, ok: !!(oldItems && oldItems.length), items: oldItems || [], error: '불러오지 못했어요' });
-      if (S.tab === 'domestic' && S.catFilter === c) renderDomestic();
+      if (S.tab === 'domestic' && (S.catFilter === c || (S.catFilter === '전체' && BACKFILL_CATS.indexOf(c) >= 0))) renderDomestic();
     });
   }
 
@@ -924,6 +1062,7 @@
     var d = S.domestic;
     var rowsEl = $('rows'), naverSec = $('naver-section'), emptyEl = $('empty'), statusEl = $('status-line');
     if (!d || !d.items || !d.items.length) {
+      S.backfillDomestic = [];
       $('section-title').textContent = '실시간 통합 TOP 20';
       $('section-right').textContent = d && d.updatedAt ? '기준 ' + hhmm(d.updatedAt) : '';
       rowsEl.innerHTML = S.loadingDomestic ? renderSkeleton() : '';
@@ -938,8 +1077,12 @@
     emptyEl.hidden = true;
     var key = 'domestic';
     var merged = computeMergedItems(d.items, key);
-    pruneCatFilter(merged, key);
-    renderCatBar(merged, key);
+    // v2.0.9 – 병합 후 20건 미만이면 부족분을 보충한다(네이버 많이 본 뉴스 → 사회·경제 인기 이슈).
+    var backfill = computeBackfillItems(merged, d);
+    S.backfillDomestic = backfill;
+    var allRows = merged.concat(backfill);
+    pruneCatFilter(allRows, key);
+    renderCatBar(allRows, key);
     // v2.0.8 – 공식 카테고리 탭이면 카테고리별 인기 이슈 TOP 20 화면을 보여 준다.
     if (isOfficialCat(S.catFilter)) {
       renderCategoryRanking(S.catFilter, merged);
@@ -948,7 +1091,7 @@
       ensureCategories('domestic');
       return;
     }
-    var topCount = merged.length ? Math.min(20, merged.length) : 0;
+    var topCount = allRows.length ? Math.min(20, allRows.length) : 0;
     $('section-title').textContent = '실시간 통합 TOP ' + topCount;
     $('section-right').textContent = d && d.updatedAt ? '기준 ' + hhmm(d.updatedAt) : '';
     var errKeys = d.errors ? Object.keys(d.errors) : [];
@@ -959,10 +1102,24 @@
       statusEl.hidden = true;
     }
     var h = '';
-    merged.forEach(function (it) {
+    allRows.forEach(function (it, rowIdx) {
       var cat = catOf('domestic', '', it.keyword);
       // '기타' 필터는 통합 목록에서 해당 항목만 보여 준다(공식 8개 카테고리는 위 카테고리 랭킹 화면).
       if (S.catFilter !== '전체' && cat !== S.catFilter) return;
+      if (it._backfill) {
+        var bIdx = rowIdx - merged.length;
+        var bLabel = it._backfillSource === 'category' ? ('네이버 ' + (it._backfillCat || '') + ' 인기 이슈') : '네이버 많이 본 뉴스';
+        h += '<button class="row-card backfill" data-kind="backfill" data-idx="' + bIdx + '" data-backfill="' + esc(it._backfillSource || 'naver') + '" data-backfill-label="' + esc(bLabel) + '">' +
+          '<span class="rank' + (it.rank <= 3 ? ' top' : '') + '">' + esc(it.rank) + '</span>' +
+          '<span class="row-mid">' +
+          '<span class="kw-line"><span class="kw">' + esc(cleanDisplayTitle(it.keyword)) + '</span>' + catBadgeHtml(cat) + '</span>' +
+          (it.press ? '<span class="kw-summary">' + esc(it.press) + '</span>' : '') +
+          badgeHtml(it.badges) +
+          '</span>' +
+          '<span class="chev">›</span>' +
+          '</button>';
+        return;
+      }
       var idx = it._origIdx != null ? it._origIdx : 0;
       h += '<button class="row-card" data-kind="domestic" data-idx="' + idx + '">' +
         '<span class="rank' + (it.rank <= 3 ? ' top' : '') + '">' + esc(it.rank) + '</span>' +
@@ -996,6 +1153,7 @@
       naverSec.hidden = true;
     }
     updateHeader();
+    ensureBackfillRankings(merged, d);
     ensureCategories('domestic');
   }
 
@@ -1116,6 +1274,19 @@
         extra: { badges: ['뉴스'], press: a.press },
         contextLabel: a.press + ' · 네이버 많이 본 뉴스'
       });
+    } else if (kind === 'backfill') {
+      // v2.0.9 – 국내 '전체' 부족분 보충 행: 기존 상세 모달(핵심 요약·상세 내용 분석·기사 보기)을 그대로 연다.
+      var bf = S.backfillDomestic && S.backfillDomestic[idx];
+      if (bf) {
+        var bfLabel = bf._backfillSource === 'category'
+          ? ((bf.press ? bf.press + ' · ' : '') + '네이버 ' + (bf._backfillCat || '') + ' 인기 이슈')
+          : ((bf.press ? bf.press + ' · ' : '') + '네이버 많이 본 뉴스');
+        openDetail(bf.keyword, { keyword: bf.keyword, badges: bf.badges || ['뉴스'], url: bf.url, summary: '' }, {
+          scope: 'domestic', sourceUrl: bf.url,
+          extra: { badges: bf.badges || ['뉴스'], press: bf.press || '' },
+          contextLabel: bfLabel
+        });
+      }
     } else if (kind === 'catrank') {
       // v2.0.8 – 카테고리별 인기 이슈 TOP 20 행: 기존 상세 모달(요약·사진·AI 분석·기사 보기)을 그대로 연다.
       var cc = el.getAttribute('data-cat') || '';
@@ -2540,6 +2711,7 @@
   var now = Date.now();
   var DEMO_CATS = {
     '진도 선박 충돌 사고': '사회', '오현규 시즌 9호골 폭발!': '스포츠', '서인영, 오늘 재혼식 진행': '연예', '임혜인': '연예',
+    '서인영 “오늘 교회서 스몰웨딩”…가족·지인만 초대': '연예',
     '시흥 공장 화재': '사회', '김정은 백두산 기념촬영': '국제', '프로야구 자유계약': '스포츠', '연말정산 미리보기': '경제',
     '크리스마스 연휴 날씨': '생활', '대학 정시 원서접수': '사회',
     'coach': '경제', 'weather forecast': '생활', 'norad santa tracker': '생활', 'nba christmas games': '스포츠', 'boxing day deals': '경제', 'shooting': '사회',
@@ -2674,7 +2846,9 @@
         (arr || []).forEach(function (it) {
           var k = it && it.keyword ? String(it.keyword) : '';
           if (!k) return;
-          cats[k] = DEMO_CATS[k] || '기타';
+          // v2.0.9 – 보충된 카테고리 인기 이슈는 그 카테고리로 분류한다.
+          var pcm = k.match(/^(정치|스포츠|연예|사회|경제|IT·과학|국제|생활) 인기 이슈/);
+          cats[k] = pcm ? pcm[1] : (DEMO_CATS[k] || '기타');
           // v2.0.7 – 해외 문맥 번역 제목 데모(무문맥 오역 'shooting' → '촬영' 대신 문맥 제목)
           if (ov && k === 'shooting') kts[k] = '총격 사건';
         });
@@ -2806,6 +2980,7 @@
   window.__silgumSameEventCluster = function (a, b) { return sameEventCluster(a, b); };
   window.__silgumComputeMergedItems = function (items, key) { return computeMergedItems(items || [], key || 'domestic'); };
   window.__silgumMergedDomestic = function () { return computeMergedItems(S.domestic && S.domestic.items ? S.domestic.items : [], 'domestic'); };
+  window.__silgumBackfillDomestic = function () { return (S.backfillDomestic || []).slice(); };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
