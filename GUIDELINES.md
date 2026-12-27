@@ -3,7 +3,7 @@
 이 문서는 상훈님이 스크린샷·메시지로 짚어 준 피드백을 모아 확정한 **실검위젯(Silgum Widget · `com.eastmary.silgum`)의 단일 기준**이다.
 앞으로 모든 버전 수정·배포는 이 가이드라인과 영구 회귀 테스트(`tests/regression/`)를 통과한 뒤에만 진행한다.
 
-- 최신 버전: **v2.0.8** (`versionCode 20`) · 웹 **web-2.0.11**
+- 최신 버전: **v2.0.9** (`versionCode 21`) · 웹 **web-2.0.12**
 - 공개 저장소: `Eastmary-creator/silgum-widget` (웹 UI = GitHub Pages, APK = Releases Latest)
 - 작업 경로: `/workspace/work/silgum-widget`
 - 영구 회귀 테스트: `tests/regression/regression_cases.json` + `tests/java/RegressionTest.java` + `tests/web/test_web_ui.py` + `tests/java/SummaryLiveTest.java`
@@ -20,7 +20,8 @@
   - `시그널`/`네이트`와 교차 검증된 `인도`는 유지.
   - 실시간 수집에서는 트렌드 보강 뒤 `Aggregator.pruneLowInterestGoogleOnly` 로 한 번 더 거르고, 단독 국가명과 구체 사건어는 같은 클러스터로 흡수 병합하지 않는다.
 - **같은 사건은 1건으로 병합**: Gemini `group` + 규칙 폴백 `Aggregator.sameEventCluster` (예: `김정은의 삼지연 스키장 방문` + `삼지연 스키문화휴양지 둘러보는` → 1건, `울브스 대 스완지 시티` vs `울브스 대 리버풀` 은 다른 경기로 분리).
-- **빈자리는 항상 20위까지 채운다** (`web-2.0.9`): 중복 병합 후 20건 미만이면 ① 네이버 많이 본 뉴스 → ② 사회 인기 이슈 → ③ 경제 인기 이슈 순으로 **중복 없이** 보충해 `실시간 통합 TOP 20` 을 유지한다.
+- **빈자리는 항상 20위까지 채운다** (`web-2.0.9` · `v2.0.9`): 중복 병합 후 20건 미만이면 ① 네이버 많이 본 뉴스 → ② 사회 인기 이슈 → ③ 경제 인기 이슈 순으로 **중복 없이** 보충해 `실시간 통합 TOP 20` 을 유지한다.
+  - **홈 화면 위젯·네이티브 목록도 동일 (`v2.0.9`)**: `DomesticBackfill` 이 `TrendRepository.fetchDomesticLive` 의 `pruneLowInterestGoogleOnly` 뒤에 같은 규칙·같은 순서로 부족분을 채우고 순위를 1..20 으로 재번호한다. 보충 항목은 `뉴스` 배지·기사 URL·언론사(`NewsRef`)를 가져 위젯 `1..20` 렌더링과 클릭 시 상세 모달(`✨ 핵심 요약` · `📊 상세 내용 분석` · 기사 보기)로 이어지고, 카테고리 랭킹은 8분 캐시를 공유한다. 웹 UI 는 이미 20건이 내려오면 추가 보충·카테고리 요청을 하지 않는다(0회). 위젯 항목 제목은 이미 캐시된 `headline` > `shortTitle` > 원래 키워드만 쓰고(추가 API 호출 0회), 탭 시 여는 상세 검색 키는 원래 `keyword` 를 유지한다.
 - 구글은 교차 검증(+4.0 가점) 보조로만 쓰고, 구글 단독 항목은 `web-2.0.9` 보충과 겹치지 않게 제한한다.
 
 ## 2. 제목 — 읽자마자 무슨 일인지
@@ -35,6 +36,11 @@
   - 같은 1회 Gemini 배치 분류 응답의 선택 필드 **`shortTitle`**: 인물명 단독(`이재명`), 낚시성·모호한 제목(`유재석 그날 난리`), 끝이 잘린 조각(`이틀째 최강 밤사이 강한`)은 기사 힌트(`sampleTitle`·`titles`·`snippet`)를 참고해 자연스러운 한국어 핵심 제목(10~24자)을 쓰고, 이미 명확한 제목은 `""`. 추가 Gemini 호출 0회로 목록에 반영하며 24시간 캐시(`topic_category_v1`의 `st`)한다. 구버전 캐시(shortTitle 판정 전)는 다음 배치 1회에 카테고리·그룹·shortTitle을 함께 새로 받는다.
   - 목록 행은 핵심 제목을 메인으로, 원래 키워드는 작고 연한 한 줄 `원래 키워드 · {원래 키워드}`(`.kw-orig`)로 보여 준다. 의미상 다르지 않으면(같은 말이거나 수식어만 조금 붙음) 원래 키워드만 표시해 혼동·레이아웃 깨짐을 막는다.
   - 상세 모달의 headline 이 비어 있으면 배치 `shortTitle` 로 보완한다. 상세 headline 이 도착하면 목록 제목도 즉시 `headline` 우선으로 갱신한다.
+- **해외 탭(`미국 · 일본 · 영국`) 목록에도 같은 핵심 제목 규칙 (`v2.0.9` · `web-2.0.12`)**: 우선순위 **상세 `SummaryCache` headline > 배치 `shortTitle` > `koTitle`**.
+  - 해외 1회 Gemini 배치 호출(`classifyKeywords` overseas)의 JSON 스키마에 선택 필드 **`shortTitle`** 을 추가한다(추가 Gemini 호출 0회): 키워드가 사람 이름·작품명 단독이거나 모호하면(예: `Brian Flores` + 워싱턴 감독 영입설 기사) 관련 기사 힌트(`titles`·`sampleTitle`·`snippet`)를 바탕으로 자연스러운 한국어 핵심 제목(10~24자, 따옴표·느낌표·말줄임표 금지)을 쓰고, 이미 명확하거나 `koTitle` 만으로 충분하면 `"shortTitle":""` 로 둔다. `cleanShortTitle(raw, keyword, koTitle)` 은 원문 키워드와 `koTitle` 모두와 비교해 같거나 수식어만 조금 붙은 정도면 거부하고, `topic_category_v1` 의 `st` 에 24시간 캐시한다. 해외도 shortTitle 판정 전 구버전 캐시는 다음 배치 1회에 카테고리·그룹·`koTitle`·`shortTitle` 을 함께 새로 받아 저장한다.
+  - `SilgumBridge.getTrends` 해외 목록 응답에도 `attachListTitles` 로 캐시된 `headline`(SummaryCache, 30분)·`shortTitle`(TopicCategoryCache, 24시간)을 함께 내려 보낸다. 웹은 `S.titles[US|JP|GB]` 에 `ingestListTitles(..., geo)` 로 반영하고, 해외 목록 행은 `listTitleFor(key, keyword, koTitle)` 로 핵심 제목을 메인으로, 원래 번역 제목은 작고 연한 한 줄 `원래 키워드 · {koTitle}`(`.kw-orig`, 예: `원래 키워드 · 브라이언 플로레스`) 보조 표기로 보여 준다(의미상 다르지 않으면 보조 표기 없음).
+  - 해외 상세 모달에서 `headline` 이 반환되면 상세 헤더에 `실제 핵심 제목` 라벨과 함께 보여 주고 목록 제목도 즉시 `headline` 우선으로 갱신한다(`S.titles[geo]`). 상세 `headline` 이 비어 있으면 배치 `shortTitle` 로 보완한다. `원문 보기` 중에는 원문 키워드만 보여 주고 핵심 제목 보정·보조 표기는 쓰지 않는다.
+  - 해외 행 레이아웃(`.ov-mid` + 국내와 같은 `.kw-line`/`.kw`/`.kw-orig`)은 412px 화면에서 카테고리 배지·`500+회` 배지와 겹치지 않고 제목 2줄 이내·원래 키워드 한 줄로 깨끗하게 줄바꿈된다. 해외 `shooting` + 총격 기사 문맥은 계속 `총격 사건`(촬영 0건)을 유지한다.
 - 해외 중복 제목은 1줄만 남긴다 (`sumSimilarFacts`, 예: `Anya Taylor-Joy` 제목 3줄 → 1줄).
 
 ## 3. 요약 — 주인공·최신 사건 우선
@@ -88,6 +94,7 @@
 | 2026-12-27 | v2.0.7 / web-2.0.10 | ① `김영희 KBS 대상 수상` — `살림하는 남자들`이 주요 내용, 무대 소감이 함께 나온 소식 ② `인도` — 관심도 0·9.6% 하락인데 노출, 2024년 KIC·무관 기사 5개 혼합 ③ `유재석, 가요제 난리` — 이소라 상금 해프닝이 함께 나온 소식으로 밀림, 모호한 제목 | 요약 섹션 분리 원칙(프롬프트+웹 섹션 유지), `headline` 한 줄 제목, 단독 국가명·관심도 0 구글 단독 제외, 2024년 기사 배제 | REG-7·REG-9 · SummaryLiveTest(실호출) |
 | 2026-12-27 | v2.0.7 | "가이드라인으로 만들어줘 … 회귀 테스트로 묶어줘. 추가 요구마다 거기에 추가" | `GUIDELINES.md` + 영구 회귀 세트(`tests/regression/` · `RegressionTest` · `SummaryLiveTest` · `summary_live_v207.json`) | 전체 14 suites |
 | 2026-12-27 | v2.0.8 / web-2.0.11 | ① `이재명` — 카테고리 `경제` 오분류 + 제목이 `이재명` 3글자 단독 ② `유재석 그날 난리` — 상세는 `이소라 가요제 상금 분실 해프닝 전말`인데 목록은 그대로 ③ `이틀째 최강 밤사이 강한` — 상세는 `전국 이틀째 최강 한파와 폭설로 피해 확산`인데 목록은 잘린 조각 | 목록 제목에도 실제 핵심 제목 즉시 반영(`headline` > `shortTitle` > 원래 키워드 · `원래 키워드 · …` 보조) · 상세 AI 요약 후 비-기타도 재분류(`summary_reclass_v1` 요약당 1회) · 정치 분류 규칙 강화 · 라벨 없는 첫 줄 제목 구제 | REG-10 · REG-11 · SummaryLiveTest(실호출) |
+| 2026-12-27 | v2.0.9 / web-2.0.12 | 해외 탭(`미국`) 목록이 `1. 브라이언 플로레스`, `2. 제이든 다니엘스`, `3. 케빈 오코넬`, `4. 존 콜린스`, `5. 오피스`처럼 이름만 뜨는데 상세 모달은 `워싱턴의 브라이언 플로레스 감독 영입설과 논란`으로 깔끔하게 나옴 → 해외 목록(`미국 · 일본 · 영국`)에도 핵심 제목 반영 · 홈 화면 위젯이 16위까지만 나오고 17~20위가 비어 있음 | 해외 배치 `shortTitle`(추가 호출 0회) · `attachListTitles` 해외 목록 적용 · `headline > shortTitle > koTitle` · `원래 키워드 · {koTitle}` 보조 · 상세 headline 즉시 목록 반영 · `.ov-mid` 412px 레이아웃 · `DomesticBackfill` 로 위젯·네이티브 목록도 네이버 많이 본 뉴스 → 사회 → 경제 순 20위 보충 · 위젯 제목 캐시 headline/shortTitle 표시 | REG-12 · REG-13 · SummaryLiveTest(실호출: Brian Flores·shooting) |
 
 ---
 
@@ -95,11 +102,11 @@
 
 - **실행 한 줄**: `bash tests/regression/run_regression.sh` (전체: 오프라인 Java 10종 + 실호출·실네트워크 3종 + Playwright 웹 UI)
 - **빠른 오프라인**: `bash tests/regression/run_regression.sh --offline`
-- **매니페스트**: `tests/regression/regression_cases.json` — `REG-1`~`REG-11` 각 항목의 입력·기대·`coveredBy` 매핑(11 groups · 30 cases).
+- **매니페스트**: `tests/regression/regression_cases.json` — `REG-1`~`REG-13` 각 항목의 입력·기대·`coveredBy` 매핑(13 groups · 42 cases).
 - **구성**
-  - `tests/java/RegressionTest.java`: 가이드라인의 핵심 로직을 오프라인으로 재검증(54 checks · v2.0.8 REG-10/REG-11 18 checks 포함).
-  - `tests/java/SummaryLiveTest.java`: 금고 `GEMINI_API_KEY` + NAVER 키로 `김영희 KBS 대상 수상` · `유재석, 가요제 난리` · `인도 기업` 실제 요약 + v2.0.8 `이재명` 실호출 요약(headline)·배치 분류(정치)·shortTitle 검증(28 checks). 결과 fixture 는 `tests/fixtures/summary_live_v207.json` · `tests/fixtures/summary_live_v208.json`(갱신: `… SummaryLiveTest tests/fixtures save`).
-  - `tests/web/test_web_ui.py`: Playwright 웹 UI 회귀(v2.0.10 244 + v2.0.11 26 = **270 checks**). 실제 Gemini 출력 fixture 로 섹션 분리·headline UI·목록 핵심 제목(`headline`/`shortTitle`/원래 키워드 보조)·비-기타 재분류(`이재명` 경제→정치)·데모까지 검증.
+  - `tests/java/RegressionTest.java`: 가이드라인의 핵심 로직을 오프라인으로 재검증(74 checks · v2.0.8 REG-10/REG-11 18 checks + v2.0.9 REG-12 10 · REG-13 10 checks 포함).
+  - `tests/java/SummaryLiveTest.java`: 금고 `GEMINI_API_KEY` + NAVER 키로 `김영희 KBS 대상 수상` · `유재석, 가요제 난리` · `인도 기업` 실제 요약 + v2.0.8 `이재명` 실호출 요약(headline)·배치 분류(정치)·shortTitle + v2.0.9 해외 실호출(`Brian Flores` → `스포츠`·`브라이언 플로레스`·`워싱턴의 브라이언 플로레스 감독 영입설과 논란`, `shooting` → `총격 사건`·촬영 0건) 검증(33 checks). 결과 fixture 는 `tests/fixtures/summary_live_v207.json` · `summary_live_v208.json` · `summary_live_v209.json`(갱신: `… SummaryLiveTest tests/fixtures save`).
+  - `tests/web/test_web_ui.py`: Playwright 웹 UI 회귀(v2.0.10 244 + v2.0.11 26 + v2.0.12 15 = **285 checks**). 실제 Gemini 출력 fixture 로 섹션 분리·headline UI·목록 핵심 제목(`headline`/`shortTitle`/원래 키워드 보조)·비-기타 재분류(`이재명` 경제→정치)·해외 목록 핵심 제목(`미국 · 일본 · 영국`, 412px 레이아웃)·데모까지 검증.
   - 기존 회귀: `SummaryTest` · `TopicClassifierTest` · `TrendDirectionTest` · `WidgetRefreshPolicyTest` · `WidgetSizingTest` · `KeywordTranslatorTest` · `ImageExtractTest` · `AppUpdateTest` · `NaverApiHubTest` · `CoreLiveTest` · `CategoryRankingTest`.
 - **새 요구를 받으면**
   1. 이 문서 §6 표에 날짜·버전·피드백·반영·회귀 번호를 한 줄 추가한다.

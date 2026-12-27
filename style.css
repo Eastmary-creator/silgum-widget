@@ -326,8 +326,11 @@ button { font-family: inherit; color: inherit; background: none; border: none; p
 .row-card.overseas { display: block; padding: 12px; }
 .ov-top { display: flex; align-items: flex-start; gap: 0; }
 .ov-top .rank { width: 28px; }
-.ov-top .cat-badge { margin-top: 3px; margin-right: 6px; }
-.ov-kw { flex: 0 1 auto; min-width: 0; margin-left: 6px; font-size: 16.5px; font-weight: 700; line-height: 1.3; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* v2.0.12 – 해외 목록에도 핵심 제목 + 카테고리 배지 + 원래 키워드 보조 표기(국내와 같은 .kw-line/.kw-orig) */
+.ov-mid { flex: 1 1 auto; min-width: 0; margin-left: 6px; }
+.ov-mid .kw { font-size: 15.5px; }
+.ov-mid .cat-badge { margin-top: 2px; }
+.ov-top .traffic { margin-left: 6px; }
 .traffic {
   flex: none; margin-left: auto;
   padding: 3px 7px;
