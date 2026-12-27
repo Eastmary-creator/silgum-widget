@@ -3,7 +3,7 @@
 이 문서는 상훈님이 스크린샷·메시지로 짚어 준 피드백을 모아 확정한 **실검위젯(Silgum Widget · `com.eastmary.silgum`)의 단일 기준**이다.
 앞으로 모든 버전 수정·배포는 이 가이드라인과 영구 회귀 테스트(`tests/regression/`)를 통과한 뒤에만 진행한다.
 
-- 최신 버전: **v2.0.11** (`versionCode 23`) · 웹 **web-2.0.14**
+- 최신 버전: **v2.0.12** (`versionCode 24`) · 웹 **web-2.0.15**
 - 공개 저장소: `Eastmary-creator/silgum-widget` (웹 UI = GitHub Pages, APK = Releases Latest)
 - 작업 경로: `/workspace/work/silgum-widget`
 - 영구 회귀 테스트: `tests/regression/regression_cases.json` + `tests/java/RegressionTest.java` + `tests/web/test_web_ui.py` + `tests/java/SummaryLiveTest.java`
@@ -50,12 +50,15 @@
   - **`핵심 요약`**: 가장 최신이고 비중이 큰 **단일 핵심 사건 1줄**. 과거 연도(예: 2024년) 기사·오래된 보도자료·무관한 기업 홍보 금지. 모델이 후속·전망 문장만 둔 경우에는 사건 문장을 리드로 승격한다.
   - **`주요 내용`**: 검색어·핵심 사건의 **주인공(인물·사건 당사자)에게 직접 일어난 일, 수상·기록, 직접 발언·무대 소감, 핵심 전개와 직접 반응**만 최대 4줄.
   - **`함께 나온 소식`**: 같은 시상식·방송·기사에 함께 실렸지만 주인공과 직접 관련 없는 **다른 사람·다른 프로그램 수상, 기부 총액·다른 사람의 기부 약속, 다른 후보 명단, 부수적 시청률·배경 통계**.
+  - **동음이의어·무관 기사 절대 배제 (`v2.0.12` · REG-15)**: 검색어가 1글자이거나 대표 동음이의어(`눈`·`비`·`배`·`말`·`차`·`밤`·`김`·`장`·`선`·`발`·`손`)이면 `핵심 요약`·`주요 내용`은 물론 **`함께 나온 소식`에도** 실제 핵심 사건(`한 줄 제목`)과 다른 뜻·관용 표현 기사(예: 폭설 `눈` 요약에 `가상자산 … 눈길을 끌었다`, `최용수 … 눈을 반짝이며`, `야노 시호 … 눈을 감고`, `눈물`·`눈치`·`눈에 띄다`·`눈부심`)를 넣지 않는다. 관련 없는 기사만 남아 `함께 나온 소식` 에 쓸 내용이 없으면 **그 섹션을 통째로 생략**한다(웹 UI 도 불릿 없는 빈 섹션 머리글을 그리지 않는다 · `renderSummaryHtml` pendingHeader).
+  - **문맥 가드 `HomonymGuard`**: 이미 확보한 대표 기사 제목·스니펫·`headline`/`shortTitle` 로 키워드의 우세 뜻(예: 눈=weather)을 판별해(우세 뜻 점수 2 이상·다른 뜻보다 엄격히 클 때만) 다른 뜻 기사를 기사 재료에서 빼고 같은 뜻 기사를 앞으로 정렬하고, 요약·상세 분석 문장에서 다른 뜻 줄을 걷어 내고 빈 섹션을 지운다. 우세 뜻이 분명한데 걸러진 기사가 3건 미만이면 같은 뜻 보강 검색 1회만 돌린다(예: `눈 폭설`). 문맥이 애매하면 아무것도 바꾸지 않는다(보수적 안전 폴백). 같은 규칙을 `핵심 요약`(`buildDetail`)과 `상세 내용 분석`(`buildDeepAnalysis`) 양쪽에 똑같이 적용한다.
+  - **프롬프트**: `GeminiClient.buildPrompt` 규칙 15~17 · `buildDeepPrompt` 규칙 9~10에 동음이의어·관용 표현 기사 금지(함께 나온 소식 포함), 빈 섹션 생략, 먼저 실제 핵심 사건을 파악해 다른 뜻 기사는 쓰지 말 것을 명시한다.
   - **중요**: 웹 후처리(`sumProcessSummary`)는 모델이 분류한 섹션을 섞어 재정렬하지 않고 **그 섹션을 그대로 존중**한다(같은 섹션 안에서만 정리).
 - 대표 검증 사례:
   - `김영희 KBS 대상 수상` → 무대 소감(눈물·외로움)은 **주요 내용**, `살림하는 남자들` 최고 프로그램상·후보 명단은 **함께 나온 소식**.
   - `유재석, 가요제 난리` → 이소라 상금 해프닝 전개·주우재 반응은 **주요 내용**, `'놀면 뭐하니?' 3억 8000만원 기부`·`로이킴 200만원 기부`는 **함께 나온 소식**, headline = `이소라 서울가요제 상금 분실 해프닝`.
   - `인도` 관련 복수 기사 → 핵심 요약에 2024년 KIC·한국투자공사 보도자료를 올리지 않고 최신·공통 사건 위주로 정리.
-- AI 요약 캐시: `gemini_summary_v5` (본문+headline), 상세 분석 캐시: `gemini_deep_v1` (`deep_v1:<keyword>`) 와 분리. 성공한 결과만 캐시.
+- AI 요약 캐시: `gemini_summary_v6` (본문+headline · v2.0.12 동음이의어 가드 이전 캐시 폐기), 상세 분석 캐시: `gemini_deep_v2` (`deep_v2:<keyword>`) 와 분리. 성공한 결과만 캐시.
 - 톤: 해라체 `~다.` 통일, 주어 없는 도입부(`이어`, `그는`, `무대는`, `한편`)·출처 도입부(`OO 등에 따르면`) 금지, 핵심 구절 `**볼드**`, 기사 외 추측 금지.
 
 ## 4. 카테고리 — 문맥 우선
@@ -66,6 +69,12 @@
   - 재분류 Gemini 호출은 **요약당 1회**: 결과를 `summary_reclass_v1`(30분 = AI 요약 캐시와 동일)에 기록해 같은 요약으로 다시 열면 재호출하지 않는다(`TopicClassifier.getReclass/putReclass` · `TopicCategoryCache`).
   - Gemini 성공 결과만 `topic_category_v1`(24h)·`summary_reclass_v1` 캐시. 키가 없거나 실패한 규칙 폴백은 맥락으로 더 구체적인 카테고리가 나올 때만 캐시 카테고리를 대체한다(규칙 결과 자체는 미캐싱).
 - **프롬프트 분류 규칙 (`v2.0.8`)**: 대통령·여야·국회·정당·탄핵·국정과제·공공기관 지방이전 공방은 `경제`가 아니라 **반드시 `정치`**. 인물명 단독(`이재명`)이어도 주변 기사가 정치 이슈면 `정치`로 분류한다.
+- **목록 초기 배치도 대표 기사 문맥으로 분류 (`v2.0.12` · REG-15)**: 상세를 눌러야만 카테고리가 바뀌는 일이 없도록, 20개 배치 분류(`classifyKeywords` → `TopicClassifier.classify`)에 이미 확보된 **대표 기사 제목(`sampleTitle`/`newsTitle`)과 짧은 스니펫(`sampleSnippet`, 앞 150자)**을 함께 넘긴다(추가 네트워크·Gemini 호출 0회).
+  - 웹 `ensureCategories` payload 가 `titles`·`sampleTitle`·`newsTitle`·`sampleSnippet`(첫 뉴스의 `snippet` 또는 `summary`, 150자 상한)·`snippet` 을 보내고, 네이티브 `SilgumBridge.classifyKeywords` 는 `TopicClassifier.attachTrendHints` 로 캐시된 `TrendItem`(대표 기사 제목·짧은 스니펫·요약)을 빈 항목에 채운다.
+  - 배치 프롬프트 규칙 9~11: **첫 번째 대표 기사(제목+스니펫)의 사건만 기준**으로 삼고, 다른 기사 힌트가 서로 다른 사건을 다루면(예: 한 인물의 예능 출연 기사와 빌딩·재산 기사) 뒤의 다른 사건 기사 한 건 때문에 카테고리를 바꾸지 않는다. 인물의 학력(예: 경영학과)·재산·빌딩·과거 이력 곁가지 기사가 섞여도 대표 사건이 방송·예능이면 **`연예`**, 경기·구단·선수·감독이면 **`스포츠`** 로 분류하고 `경제` 로 넣지 않는다. `경제` 는 대표 사건 자체가 증시·환율·금리·부동산·기업 실적·물가·세금·할인일 때만.
+  - 결정론 안전망 `TopicClassifier.refineCategoryByContext`: Gemini 가 대표 기사 문맥과 명백히 어긋나게 `경제`·`기타` 로 분류한 경우(대표 제목+스니펫에 경제 단서 0, 방송·예능 또는 경기·선수 단서 뚜렷) `연예`/`스포츠` 로 바로잡고, 문맥이 바뀌었으면 다른 사건(빌딩)을 가리키는 `shortTitle` 은 버린다.
+  - **상세 진입 1회 재분류는 안전망으로 유지**(`force`, `summary_reclass_v2` · 요약당 1회). 상세 재분류 응답에 `shortTitle` 이 없으면 목록 배치의 `shortTitle` 을 지우지 않고, 분류 캐시·재분류 캐시는 `topic_category_v2`·`summary_reclass_v2` 로 올려 문맥 없는 구버전 분류(예: `최용수`=경제)를 폐기한다.
+  - 대표 검증: `최용수` + TV조선 예능 `어른왕자` 대표 기사(제목·스니펫) + 곁가지 빌딩 기사 → 목록 초기 배치(force 아님)만으로 **`연예`**(경제 0건). `눈` + 폭설 문맥 → `생활`.
 - 국내 카테고리별 탭: 네이버 공식 섹션·스포츠·연예 인기 이슈 **TOP 20** (`fetchCategoryRanking`, 8분 캐시). 해외는 같은 배치 호출로 문맥 번역 제목(`koTitles`)도 받는다.
 
 ## 5. 배포·검증 원칙
@@ -97,6 +106,7 @@
 | 2026-12-27 | v2.0.9 / web-2.0.12 | 해외 탭(`미국`) 목록이 `1. 브라이언 플로레스`, `2. 제이든 다니엘스`, `3. 케빈 오코넬`, `4. 존 콜린스`, `5. 오피스`처럼 이름만 뜨는데 상세 모달은 `워싱턴의 브라이언 플로레스 감독 영입설과 논란`으로 깔끔하게 나옴 → 해외 목록(`미국 · 일본 · 영국`)에도 핵심 제목 반영 · 홈 화면 위젯이 16위까지만 나오고 17~20위가 비어 있음 | 해외 배치 `shortTitle`(추가 호출 0회) · `attachListTitles` 해외 목록 적용 · `headline > shortTitle > koTitle` · `원래 키워드 · {koTitle}` 보조 · 상세 headline 즉시 목록 반영 · `.ov-mid` 412px 레이아웃 · `DomesticBackfill` 로 위젯·네이티브 목록도 네이버 많이 본 뉴스 → 사회 → 경제 순 20위 보충 · 위젯 제목 캐시 headline/shortTitle 표시 | REG-12 · REG-13 · SummaryLiveTest(실호출: Brian Flores·shooting) |
 | 2026-12-27 | v2.0.10 / web-2.0.13 | 상세 모달 우측 상단(파란 동그라미 자리)에 실검 공유 버튼 추가 + "카톡공유창까지 바로뜨게해줘" | 상세 모달 우측 상단(X 아래) `공유` 버튼(국내·해외 동일) · 무서버 `#s=...` 링크(`s1.` deflate-raw / `s0.` UTF-8 폴백 · 요약 1,600자 상한 · http/https만) · 카톡 직접 공유(`Intent.setPackage("com.kakao.talk")`) → 시스템 공유 창(`createChooser`) → 클립보드 폴백 · 상대방 단일 실검 카드 뷰(`실제 핵심 제목`·`원래 키워드`·배지·3섹션 요약·`기사 보기`·`실검위젯 전체 순위 보기`·`안드로이드 앱 받기`) · 손상/잘린 링크 안전 폴백 | REG-14 |
 | 2026-12-27 | v2.0.11 / web-2.0.14 | 실기기(v2.0.10)에서 `공유`를 누르니 "나와의 채팅"에 바로 공유됨 → "공유할 대상을 선택하게 하던지, 아니면 링크 복사 누르는 버튼을 만들던지" | `공유` = 카카오톡 `setPackage("com.kakao.talk")` 강제 호출 제거 → `Intent.createChooser` **기본 공유 창(대상 선택)** 바로 열기(실패 시에만 클립보드 폴백, manifest 카카오톡 `<queries>` 제거) · `공유` 옆 **`링크 복사`** 버튼 추가(순수 `#s=...` 공유 URL만 복사 + `공유 링크를 복사했어요` 토스트 · `SilgumBridge.copyText` → `navigator.clipboard` → `execCommand` 폴백) · 국내·해외 상세 모달 같은 한 줄 배치 | REG-14 |
+| 2026-12-27 | v2.0.12 / web-2.0.15 | ① `눈` 폭설 요약 `함께 나온 소식`에 `가상자산 … 눈길`, `최용수 … 눈을 반짝이며`, `야노 시호 … 눈을 감고`가 섞임 → 동음이의어·무관 기사 제거 ② `최용수 어른왕자서 뒤늦은 역사 공부 눈길` 에 `경제` 오분류 + "막상 누르니까 연예로 다시 되었어. 이거 바로 반영은 어려운거야? 꼭 그 항목을 눌러야 반영이 되네" | `HomonymGuard` 문맥 가드(기사 재료 필터·요약/상세 문장 필터·빈 섹션 생략·보강 검색 1회) · 요약/상세 프롬프트 규칙 강화 · `SummaryCache` `gemini_summary_v6`·`gemini_deep_v2` · **목록 초기 배치에 대표 기사 제목·짧은 스니펫 문맥 전달(추가 호출 0회, 웹 payload + `attachTrendHints`)** · 배치 프롬프트 대표 사건 우선 규칙 + `refineCategoryByContext` 안전망 · 분류 캐시 `topic_category_v2`·`summary_reclass_v2` · 상세 재분류 안전망 유지·shortTitle 보존 · 웹 빈 `함께 나온 소식` 숨김 | REG-15 · SummaryLiveTest(실호출: `눈`·`최용수`) |
 
 ---
 
@@ -104,11 +114,11 @@
 
 - **실행 한 줄**: `bash tests/regression/run_regression.sh` (전체: 오프라인 Java 10종 + 실호출·실네트워크 3종 + Playwright 웹 UI)
 - **빠른 오프라인**: `bash tests/regression/run_regression.sh --offline`
-- **매니페스트**: `tests/regression/regression_cases.json` — `REG-1`~`REG-14` 각 항목의 입력·기대·`coveredBy` 매핑(14 groups · 51 cases).
+- **매니페스트**: `tests/regression/regression_cases.json` — `REG-1`~`REG-15` 각 항목의 입력·기대·`coveredBy` 매핑(15 groups · 57 cases).
 - **구성**
-  - `tests/java/RegressionTest.java`: 가이드라인의 핵심 로직을 오프라인으로 재검증(89 checks · v2.0.8 REG-10/REG-11 18 checks + v2.0.9 REG-12 10 · REG-13 10 + v2.0.10 REG-14 12 + v2.0.11 REG-14 15 checks 포함).
-  - `tests/java/SummaryLiveTest.java`: 금고 `GEMINI_API_KEY` + NAVER 키로 `김영희 KBS 대상 수상` · `유재석, 가요제 난리` · `인도 기업` 실제 요약 + v2.0.8 `이재명` 실호출 요약(headline)·배치 분류(정치)·shortTitle + v2.0.9 해외 실호출(`Brian Flores` → `스포츠`·`브라이언 플로레스`·`워싱턴의 브라이언 플로레스 감독 영입설과 논란`, `shooting` → `총격 사건`·촬영 0건) 검증(33 checks). 결과 fixture 는 `tests/fixtures/summary_live_v207.json` · `summary_live_v208.json` · `summary_live_v209.json`(갱신: `… SummaryLiveTest tests/fixtures save`).
-  - `tests/web/test_web_ui.py`: Playwright 웹 UI 회귀(총 **330 checks**, 그중 REG-14 공유·링크 복사 46 = v2.0.13 32 + v2.0.14 14). 실제 Gemini 출력 fixture 로 섹션 분리·headline UI·목록 핵심 제목(`headline`/`shortTitle`/원래 키워드 보조)·비-기타 재분류(`이재명` 경제→정치)·해외 목록 핵심 제목(`미국 · 일본 · 영국`, 412px 레이아웃)·데모·공유 버튼/링크/상대방 카드 뷰까지 검증.
+  - `tests/java/RegressionTest.java`: 가이드라인의 핵심 로직을 오프라인으로 재검증(**111 checks** · v2.0.8 REG-10/REG-11 18 checks + v2.0.9 REG-12 10 · REG-13 10 + v2.0.10 REG-14 12 + v2.0.11 REG-14 15 + **v2.0.12 REG-15 22 checks** 포함).
+  - `tests/java/SummaryLiveTest.java`: 금고 `GEMINI_API_KEY` + NAVER 키로 `김영희 KBS 대상 수상` · `유재석, 가요제 난리` · `인도 기업` 실제 요약 + v2.0.8 `이재명` 실호출 요약(headline)·배치 분류(정치)·shortTitle + v2.0.9 해외 실호출(`Brian Flores` → `스포츠`·`브라이언 플로레스`·`워싱턴의 브라이언 플로레스 감독 영입설과 논란`, `shooting` → `총격 사건`·촬영 0건) + **v2.0.12 `눈` 혼합 기사 필터(가상자산·눈을 반짝·눈을 감고 0건·눈썰매 유지) · `최용수` 목록 초기 배치(`연예`, 경제 아님)** 검증(**45 checks**). 결과 fixture 는 `tests/fixtures/summary_live_v207.json` · `summary_live_v208.json` · `summary_live_v209.json`(갱신: `… SummaryLiveTest tests/fixtures save`).
+  - `tests/web/test_web_ui.py`: Playwright 웹 UI 회귀(총 **339 checks**, 그중 REG-14 공유·링크 복사 46 = v2.0.13 32 + v2.0.14 14 · **v2.0.15 REG-15 9**). 실제 Gemini 출력 fixture 로 섹션 분리·headline UI·목록 핵심 제목(`headline`/`shortTitle`/원래 키워드 보조)·비-기타 재분류(`이재명` 경제→정치)·해외 목록 핵심 제목(`미국 · 일본 · 영국`, 412px 레이아웃)·데모·공유 버튼/링크/상대방 카드 뷰·목록 배치 대표 기사 스니펫·빈 `함께 나온 소식` 숨김까지 검증.
   - 기존 회귀: `SummaryTest` · `TopicClassifierTest` · `TrendDirectionTest` · `WidgetRefreshPolicyTest` · `WidgetSizingTest` · `KeywordTranslatorTest` · `ImageExtractTest` · `AppUpdateTest` · `NaverApiHubTest` · `CoreLiveTest` · `CategoryRankingTest`.
 - **새 요구를 받으면**
   1. 이 문서 §6 표에 날짜·버전·피드백·반영·회귀 번호를 한 줄 추가한다.

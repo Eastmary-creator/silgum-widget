@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.14)
+/* 실검위젯 웹 UI (web-2.0.15)
+ * - v2.0.15 (v2.0.12): 동음이의어·무관 기사 배제(빈 '함께 나온 소식' 섹션 숨김) + 목록 초기 배치 분류에 대표 기사 제목·짧은 스니펫 전달(추가 호출 0회)
  * - v2.0.14 (v2.0.11): 상세 모달 `공유` → 안드로이드 기본 공유 창(대상 선택, 카톡 강제 지정 제거) + `공유` 옆 `링크 복사` 버튼(순수 `#s=...` 공유 URL만 복사 · SilgumBridge.copyText → navigator.clipboard → execCommand)
  * - v2.0.13 (v2.0.10): 상세 모달 우측 상단 `공유` 버튼(카톡 공유 창 우선 → 시스템 공유 창 → 클립보드) + 무서버 공유 링크 `#s=...`(deflate-raw base64url `s1.` / UTF-8 base64url `s0.` 폴백) + 상대방 단일 실검 카드 뷰
  * - v2.0.12 (v2.0.9): 해외 탭(미국·일본·영국) 목록에도 핵심 제목(headline > shortTitle > koTitle) 즉시 반영 + 상세 headline 을 목록에 즉시 반영
@@ -29,7 +30,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.14';
+  var WEB_UI_VERSION = 'web-2.0.15';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -1432,9 +1433,20 @@
         });
       }
       // v2.0.11 – 기사 제목 힌트(sampleTitle·snippet)도 함께 넘겨 shortTitle·카테고리 정확도를 높인다(추가 호출 0회).
-      var sampleTitle = titles.length ? titles[0] : (it.title || '');
+      // v2.0.12 – 대표 기사(첫 뉴스)의 제목과 짧은 스니펫(앞 150자)을 그대로 문맥으로 넘긴다. 이미 받아 둔 뉴스라 추가 호출 0회.
+      var sampleTitle = titles.length ? titles[0] : (it.title || it.headline || it.shortTitle || '');
+      var sampleSnippet = '';
+      if (it.news && it.news.length) {
+        for (var ni = 0; ni < it.news.length; ni++) {
+          var nn = it.news[ni];
+          if (nn && nn.snippet && String(nn.snippet).trim()) { sampleSnippet = String(nn.snippet).trim(); break; }
+        }
+      }
+      if (!sampleSnippet && it.summary) sampleSnippet = String(it.summary).trim();
+      if (sampleSnippet.length > 150) sampleSnippet = sampleSnippet.substring(0, 150);
       return { id: 0, keyword: it.keyword, koTitle: it.koTitle || '', summary: it.summary || '', titles: titles,
-        sampleTitle: sampleTitle, snippet: it.summary || sampleTitle, lang: it.lang || '' };
+        sampleTitle: sampleTitle, newsTitle: sampleTitle, sampleSnippet: sampleSnippet,
+        snippet: sampleSnippet || it.summary || sampleTitle, lang: it.lang || '' };
     });
     payload.forEach(function (p, i) { p.id = i + 1; });
     batch.forEach(function (it) { tried[it.keyword] = true; });
@@ -2020,6 +2032,12 @@
     if (!extra.badges && item && item.badges) extra.badges = item.badges;
     if (item && item.summary && extra.summary == null) extra.summary = item.summary;
     if (item && item.traffic && extra.traffic == null) extra.traffic = item.traffic;
+    // v2.0.12 – 이미 받아 둔 핵심 제목(headline/shortTitle)을 상세의 동음이의어 문맥으로 함께 넘긴다.
+    var teDetail = titleEntryFor(catsKey(state.scope, state.country || S.geo), keyword);
+    if (teDetail) {
+      if (!extra.headline && teDetail.headline) extra.headline = teDetail.headline;
+      if (!extra.shortTitle && teDetail.shortTitle) extra.shortTitle = teDetail.shortTitle;
+    }
     state.extra = extra;
     var photoCb = function (photo) {
       if (!S.detail || S.detail.id !== state.id) return;
@@ -2316,17 +2334,26 @@
     copyText(data.plain || deepToPlain(data.text || ''), '상세 분석을 복사했어요.');
   }
 
+  /**
+   * v2.0.12 – 불릿·문단이 하나도 없는 빈 섹션(특히 '함께 나온 소식')은 머리글까지 통째로 숨긴다.
+   */
   function renderSummaryHtml(marked) {
     if (!marked || !String(marked).trim()) return '<div class="sum-empty">요약할 내용이 아직 없어요.</div>';
     var lines = String(marked).split('\n');
     var out = '';
+    var pendingHeader = '';
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
       if (!line) continue;
       if (line.charAt(0) === '#') {
-        var label = line.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim();
-        if (label) out += '<div class="sum-header"><span class="sum-bar"></span><span>' + esc(label) + '</span></div>';
-      } else if (/^[•\-·]\s/.test(line)) {
+        pendingHeader = line.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim();
+        continue;
+      }
+      if (pendingHeader) {
+        out += '<div class="sum-header"><span class="sum-bar"></span><span>' + esc(pendingHeader) + '</span></div>';
+        pendingHeader = '';
+      }
+      if (/^[•\-·]\s/.test(line)) {
         var body = line.slice(1).trim();
         if (body) out += '<div class="sum-bullet"><span class="sum-dot">•</span><span>' + boldHtml(body) + '</span></div>';
       } else {
@@ -3474,10 +3501,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.11', versionCode: 23, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.12', versionCode: 24, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.11', latestVersion: '2.0.11',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.11/silgum-widget-v2.0.11.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.12', latestVersion: '2.0.12',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.12/silgum-widget-v2.0.12.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
@@ -3726,6 +3753,8 @@
 
   // 테스트/디버그용: 요약 품질 후처리·표시용 제목 정돈 결과를 직접 확인할 수 있게 노출
   window.__silgumProcessSummary = function (raw, keyword) { return sumProcessSummary(raw, keyword); };
+  // v2.0.12 – 빈 섹션(특히 '함께 나온 소식') 숨김 렌더 결과를 직접 확인할 수 있게 노출
+  window.__silgumRenderSummaryHtml = function (marked) { return renderSummaryHtml(marked); };
   window.__silgumCleanDisplayTitle = function (title) { return cleanDisplayTitle(title); };
   window.__silgumSameEventCluster = function (a, b) { return sameEventCluster(a, b); };
   window.__silgumComputeMergedItems = function (items, key) { return computeMergedItems(items || [], key || 'domestic'); };
