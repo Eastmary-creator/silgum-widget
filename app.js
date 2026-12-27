@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.12)
+/* 실검위젯 웹 UI (web-2.0.13)
+ * - v2.0.13 (v2.0.10): 상세 모달 우측 상단 `공유` 버튼(카톡 공유 창 우선 → 시스템 공유 창 → 클립보드) + 무서버 공유 링크 `#s=...`(deflate-raw base64url `s1.` / UTF-8 base64url `s0.` 폴백) + 상대방 단일 실검 카드 뷰
  * - v2.0.12 (v2.0.9): 해외 탭(미국·일본·영국) 목록에도 핵심 제목(headline > shortTitle > koTitle) 즉시 반영 + 상세 headline 을 목록에 즉시 반영
  * - v2.0.11 (v2.0.8): 목록 제목에도 실제 핵심 제목(headline/shortTitle) 즉시 반영(원래 키워드 보조 표기) + 상세 AI 요약 후 비-기타 오분류도 재분류
  * - v2.0.10: 요약 섹션 분리(핵심 요약·주요 내용·함께 나온 소식)를 모델 분류 그대로 유지 + 상세 모달에 Gemini '실제 핵심 제목'(headline)과 원래 키워드 보조 표기
@@ -26,7 +27,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.12';
+  var WEB_UI_VERSION = 'web-2.0.13';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -203,6 +204,507 @@
       toast(msg || '요약 내용을 복사했어요.');
     } catch (e) { toast('복사하지 못했어요.'); }
   }
+
+  // ---------------------------------------------------------------- v2.0.13 공유 (무서버 #s=... · 카톡/시스템 공유 · 상대방 카드 뷰)
+  // 서버 비용 0원: GitHub Pages 정적 주소의 해시(#s=...)에 공개 정보만 압축해 담는다.
+  // 절대 포함 금지: API 키(GEMINI_API_KEY 등), 사용자 설정, 기기 정보.
+  var SHARE_BASE_URL = 'https://eastmary-creator.github.io/silgum-widget/';
+  var SHARE_APP_URL = 'https://github.com/Eastmary-creator/silgum-widget/releases/latest';
+  var SHARE_SUMMARY_MAX = 1600;
+  var SHARE_JSON_MAX = 8000;
+  var SHARE_CODE_MAX = 12000;
+  var SHARE_ALLOWED_BADGES = ['구글', '시그널', '네이트', '뉴스', '네이버 트렌드'];
+  var SHARE_PAYLOAD_KEYS = ['v', 't', 'k', 'c', 'src', 's', 'u', 'n', 'at', 'r'];
+  var SHARE_ICON_SVG = '<svg class="share-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"></path></svg>';
+  var shareViewActive = false;
+  var normalAppStarted = false;
+  var shareBusy = false;
+
+  /** http/https 주소만 허용한다. `javascript:`·`data:` 등은 빈 문자열로 차단. */
+  function safeHttpUrl(u) {
+    var s = String(u == null ? '' : u).trim();
+    if (!s || s.length > 2000) return '';
+    if (!/^https?:\/\//i.test(s)) return '';
+    try {
+      var x = new URL(s);
+      if (x.protocol !== 'http:' && x.protocol !== 'https:') return '';
+      return x.href;
+    } catch (e) { return ''; }
+  }
+  function clipCodePoints(s, max) {
+    var str = String(s == null ? '' : s);
+    if (typeof Array.from === 'function') {
+      var arr = Array.from(str);
+      if (arr.length <= max) return str;
+      return arr.slice(0, max).join('') + '…';
+    }
+    return str.length <= max ? str : str.slice(0, max) + '…';
+  }
+  function clipExactCodePoints(s, max) {
+    var str = String(s == null ? '' : s);
+    if (typeof Array.from === 'function') {
+      var arr = Array.from(str);
+      return arr.length <= max ? str : arr.slice(0, max).join('');
+    }
+    return str.length <= max ? str : str.slice(0, max);
+  }
+  /** 공유 요약 상한(~1,600자). 줄 단위로 자르고 이모지(서로게이트 쌍)를 깨지 않는다. */
+  function capShareSummary(md) {
+    var text = String(md == null ? '' : md).replace(/\r\n/g, '\n').trim();
+    if (!text) return '';
+    if (text.length <= SHARE_SUMMARY_MAX) return text;
+    var lines = text.split('\n');
+    var out = '';
+    for (var i = 0; i < lines.length; i++) {
+      var next = out ? out + '\n' + lines[i] : lines[i];
+      if (next.length <= SHARE_SUMMARY_MAX) { out = next; continue; }
+      // 남은 자리가 있으면 이 줄을 코드포인트 단위로 잘라 채운다(서로게이트 쌍·이모지 안 깨짐).
+      var room = SHARE_SUMMARY_MAX - (out ? out.length + 1 : 0);
+      if (room > 8) {
+        var partial = clipExactCodePoints(lines[i], room);
+        out = out ? out + '\n' + partial : partial;
+      }
+      break;
+    }
+    if (!out) out = clipExactCodePoints(text, SHARE_SUMMARY_MAX);
+    return out.trim();
+  }
+  function utf8Encode(str) {
+    if (typeof TextEncoder === 'function') return new TextEncoder().encode(str);
+    var bin = unescape(encodeURIComponent(str));
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 255;
+    return out;
+  }
+  function utf8Decode(bytes) {
+    if (typeof TextDecoder === 'function') return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return decodeURIComponent(escape(bin));
+  }
+  function bytesToB64url(bytes) {
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function b64urlToBytes(b64) {
+    var s = String(b64).replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    var bin = atob(s);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 255;
+    return out;
+  }
+  function deflateRawBytes(bytes) {
+    return new Promise(function (resolve, reject) {
+      try {
+        if (typeof CompressionStream !== 'function') { reject(new Error('no CompressionStream')); return; }
+        var cs = new CompressionStream('deflate-raw');
+        var stream = new Blob([bytes]).stream().pipeThrough(cs);
+        new Response(stream).arrayBuffer().then(function (buf) { resolve(new Uint8Array(buf)); }, reject);
+      } catch (e) { reject(e); }
+    });
+  }
+  function inflateRawBytes(bytes) {
+    return new Promise(function (resolve, reject) {
+      try {
+        if (typeof DecompressionStream !== 'function') { reject(new Error('no DecompressionStream')); return; }
+        var ds = new DecompressionStream('deflate-raw');
+        var stream = new Blob([bytes]).stream().pipeThrough(ds);
+        new Response(stream).arrayBuffer().then(function (buf) {
+          if (buf.byteLength > SHARE_JSON_MAX) { reject(new Error('too large')); return; }
+          resolve(new Uint8Array(buf));
+        }, reject);
+      } catch (e) { reject(e); }
+    });
+  }
+  /** 공유 페이로드 검증·정규화. 공개 키 10개(v,t,k,c,src,s,u,n,at,r)만 남기고 나머지는 버린다. */
+  function normalizeSharePayload(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (Number(raw.v) !== 1) return null;
+    var t = String(raw.t == null ? '' : raw.t).replace(/\s+/g, ' ').trim();
+    var k = String(raw.k == null ? '' : raw.k).replace(/\s+/g, ' ').trim();
+    if (!t && !k) return null;
+    var c = normalizeCat(raw.c);
+    var src = [];
+    if (Array.isArray(raw.src)) {
+      for (var i = 0; i < raw.src.length && src.length < 5; i++) {
+        var b = String(raw.src[i] == null ? '' : raw.src[i]).trim();
+        if (SHARE_ALLOWED_BADGES.indexOf(b) >= 0 && src.indexOf(b) < 0) src.push(b);
+      }
+    }
+    var s = capShareSummary(String(raw.s == null ? '' : raw.s));
+    var u = safeHttpUrl(raw.u);
+    var n = String(raw.n == null ? '' : raw.n).replace(/\s+/g, ' ').trim();
+    var at = Number(raw.at);
+    if (!isFinite(at) || at <= 0) at = 0;
+    var r = String(raw.r == null ? '' : raw.r).trim();
+    if (r === 'KR') r = 'domestic';
+    if (['domestic', 'US', 'JP', 'GB'].indexOf(r) < 0) r = 'domestic';
+    return {
+      v: 1,
+      t: clipCodePoints(t, 120),
+      k: clipCodePoints(k, 120),
+      c: c,
+      src: src,
+      s: s,
+      u: u,
+      n: clipCodePoints(n, 40),
+      at: Math.round(at),
+      r: r
+    };
+  }
+  function parseShareJson(bytes) {
+    try {
+      if (!bytes || !bytes.length || bytes.length > SHARE_JSON_MAX) return null;
+      var obj = JSON.parse(utf8Decode(bytes));
+      return normalizeSharePayload(obj);
+    } catch (e) { return null; }
+  }
+  /** 공유 코드 생성: deflate-raw base64url(`s1.`) 우선, 미지원/실패 시 UTF-8 base64url(`s0.`). */
+  function encodeSharePayload(payload) {
+    return new Promise(function (resolve, reject) {
+      var p = normalizeSharePayload(payload);
+      if (!p) { reject(new Error('invalid share payload')); return; }
+      var bytes = utf8Encode(JSON.stringify(p));
+      var fallback = function () { return 's0.' + bytesToB64url(bytes); };
+      if (typeof CompressionStream === 'function') {
+        deflateRawBytes(bytes).then(function (z) { resolve('s1.' + bytesToB64url(z)); }, function () { resolve(fallback()); });
+      } else resolve(fallback());
+    });
+  }
+  /** 공유 코드 해독. 손상·잘림·형식 오류면 null(호출부가 토스트 후 홈으로 안전 폴백). */
+  function decodeSharePayload(code) {
+    return new Promise(function (resolve) {
+      try {
+        var raw = String(code == null ? '' : code);
+        if (!raw || raw.length > SHARE_CODE_MAX) { resolve(null); return; }
+        var isDeflate = false;
+        if (raw.indexOf('s1.') === 0) { isDeflate = true; raw = raw.slice(3); }
+        else if (raw.indexOf('s0.') === 0) { raw = raw.slice(3); }
+        else { resolve(null); return; }
+        if (!raw || !/^[A-Za-z0-9_-]+$/.test(raw)) { resolve(null); return; }
+        var bytes = b64urlToBytes(raw);
+        if (!isDeflate) { resolve(parseShareJson(bytes)); return; }
+        inflateRawBytes(bytes).then(function (out) { resolve(parseShareJson(out)); }, function () { resolve(null); });
+      } catch (e) { resolve(null); }
+    });
+  }
+  function shareSummaryMarkdown(st) {
+    if (!st || !st.detail) return '';
+    var d = st.detail;
+    var orig = st.showOriginal;
+    var raw = orig ? (d.summaryOrig || d.summaryKo || '') : (d.summaryKo || '');
+    if (!raw) return '';
+    var origKw = st.keyword || d.keyword || (d.item && d.item.keyword) || '';
+    var kw = [origKw, d.koTitle || ''].join(' ').trim();
+    var text = sumProcessSummary(raw, kw);
+    if (!orig && text) text = sumLocalizeNames(text, origKw, d.koTitle || '');
+    return capShareSummary(text);
+  }
+  /** 공유 텍스트 2번째 줄(핵심 요약 1줄) — 요약 마크다운의 '핵심 요약' 첫 불릿을 평문으로. */
+  function shareLeadLine(md) {
+    if (!md) return '';
+    var lines = String(md).split('\n');
+    var inLead = false;
+    function toPlain(ln) {
+      return ln.replace(/^[•\-·▪◦]\s*/, '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i].trim();
+      if (!ln) continue;
+      if (ln.charAt(0) === '#') {
+        inLead = sumCanonSection(ln.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim()) === '핵심 요약';
+        continue;
+      }
+      if (inLead && /^[•\-·▪◦]\s*/.test(ln)) {
+        var t = toPlain(ln);
+        if (t) return clipCodePoints(t, 100);
+      }
+    }
+    for (var j = 0; j < lines.length; j++) {
+      var l2 = lines[j].trim();
+      if (/^[•\-·▪◦]\s*/.test(l2)) {
+        var t2 = toPlain(l2);
+        if (t2) return clipCodePoints(t2, 100);
+      }
+    }
+    return '';
+  }
+  function sharePressOf(d, it) {
+    var u = safeHttpUrl((d && d.articleUrl) || (it && it.url) || '');
+    function cleanPress(src) {
+      var s = String(src == null ? '' : src).split('·')[0].split('|')[0].replace(/\s+/g, ' ').trim();
+      if (!s || s.length > 30) return '';
+      if (/^(google|naver|네이버\s*api|네이버\s*많이)/i.test(s)) return '';
+      return s;
+    }
+    var lists = [d && d.rssNews, d && d.apiNews];
+    for (var i = 0; i < lists.length; i++) {
+      var arr = lists[i] || [];
+      for (var j = 0; j < arr.length; j++) {
+        if (arr[j] && u && safeHttpUrl(arr[j].url) === u) {
+          var p = cleanPress(arr[j].source);
+          if (p) return p;
+        }
+      }
+    }
+    for (var k = 0; k < lists.length; k++) {
+      var a2 = lists[k] || [];
+      for (var m = 0; m < a2.length; m++) {
+        var p2 = cleanPress(a2[m] && a2[m].source);
+        if (p2) return p2;
+      }
+    }
+    if (it && it.press) { var p3 = cleanPress(it.press); if (p3) return p3; }
+    if (d && d.contextLabel) { var p4 = cleanPress(d.contextLabel); if (p4) return p4; }
+    return '';
+  }
+  function shareBaseTime(st) {
+    var d = st && st.detail;
+    if (d && typeof d.updatedAt === 'number' && d.updatedAt > 0) return d.updatedAt;
+    if (st && st.scope === 'overseas') {
+      var r = S.overseas[st.country || S.geo];
+      if (r && r.updatedAt) return r.updatedAt;
+    } else if (S.domestic && S.domestic.updatedAt) return S.domestic.updatedAt;
+    return Date.now();
+  }
+  function shareTitleFor(st, d, it, key, kw) {
+    var overseas = st.scope === 'overseas';
+    var base = kw;
+    if (overseas && !st.showOriginal) base = (d && d.koTitle) || (it && it.koTitle) || kw;
+    var orig = cleanDisplayTitle(base);
+    if (!(overseas && st.showOriginal)) {
+      var dhd = meaningfulHeadline(d && d.headline, orig);
+      if (dhd) return dhd;
+      var te = titleEntryFor(key, kw);
+      if (te) {
+        var hd = meaningfulHeadline(te.headline, orig);
+        if (hd) return hd;
+        var stt = meaningfulHeadline(te.shortTitle, orig);
+        if (stt) return stt;
+      }
+    }
+    return orig;
+  }
+  /** 현재 상세 모달의 공개 정보만으로 공유 페이로드를 만든다(비공개 값·설정·키는 절대 넣지 않음). */
+  function buildSharePayload() {
+    var st = S.detail;
+    if (!st) return null;
+    var d = st.detail || {};
+    var it = (d && d.item) || st.item || {};
+    var overseas = st.scope === 'overseas';
+    var region = overseas ? String(st.country || S.geo || 'US').toUpperCase() : 'domestic';
+    if (['US', 'JP', 'GB'].indexOf(region) < 0) region = overseas ? 'US' : 'domestic';
+    var key = catsKey(st.scope, st.country);
+    var kw = String(st.keyword || d.keyword || it.keyword || '').trim();
+    var cat = normalizeCat(catOf(st.scope, st.country, st.keyword));
+    if (!cat) cat = normalizeCat(d.category || '');
+    var src = [];
+    (it.badges || []).forEach(function (b) {
+      var x = String(b || '').trim();
+      if (SHARE_ALLOWED_BADGES.indexOf(x) >= 0 && src.indexOf(x) < 0 && src.length < 5) src.push(x);
+    });
+    return normalizeSharePayload({
+      v: 1,
+      t: shareTitleFor(st, d, it, key, kw),
+      k: kw,
+      c: cat,
+      src: src,
+      s: shareSummaryMarkdown(st),
+      u: safeHttpUrl(d.articleUrl || it.url || ''),
+      n: sharePressOf(d, it),
+      at: shareBaseTime(st),
+      r: region
+    });
+  }
+  /** 카톡에서 읽기 깔끔한 공유 텍스트 형식. */
+  function buildShareText(title, lead, link) {
+    var lines = ['[실검] ' + (title || '실시간 검색어')];
+    if (lead) lines.push(lead);
+    lines.push('');
+    lines.push('자세히 보기 👇');
+    lines.push(link);
+    return lines.join('\n');
+  }
+  function copyShareLink(text) {
+    return new Promise(function (resolve) {
+      var done = function () { toast('공유 링크를 복사했어요!'); resolve('copy'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () { legacyCopy(text, '공유 링크를 복사했어요!'); resolve('copy'); });
+      } else {
+        legacyCopy(text, '공유 링크를 복사했어요!');
+        resolve('copy');
+      }
+    });
+  }
+  /** 웹 전용 폴백: navigator.share 시도 → 미지원/실패 시 클립보드 복사 + 토스트. */
+  function webShareFallback(title, text) {
+    if (navigator.share) {
+      try {
+        return Promise.resolve(navigator.share({ title: title, text: text })).then(function () { return 'share'; }, function (err) {
+          if (err && err.name === 'AbortError') return 'abort';
+          return copyShareLink(text);
+        });
+      } catch (e) { /* 클립보드 폴백 */ }
+    }
+    return copyShareLink(text);
+  }
+  /** 네이티브 shareText(카톡 우선 → 시스템 공유 창) → 실패/미지원 시 웹 폴백(클립보드). */
+  function dispatchShare(title, text) {
+    if (HAS_BRIDGE && bridge && typeof bridge.shareText === 'function') {
+      return request('shareText', [title, text]).then(function (res) {
+        if (res && res.ok) return res.via || 'bridge';
+        return webShareFallback(title, text);
+      }, function () { return webShareFallback(title, text); });
+    }
+    return webShareFallback(title, text);
+  }
+  function onShareDetail() {
+    var st = S.detail;
+    if (!st) return;
+    if (shareBusy) return;
+    if (!st.detail) { toast('요약을 불러오는 중이에요. 잠시 후 다시 눌러 주세요.'); return; }
+    var payload = buildSharePayload();
+    if (!payload) { toast('공유할 내용이 없어요.'); return; }
+    shareBusy = true;
+    encodeSharePayload(payload).then(function (code) {
+      var link = SHARE_BASE_URL + '#s=' + code;
+      var lead = shareLeadLine(payload.s);
+      var text = buildShareText(payload.t || payload.k, lead, link);
+      var title = '[실검] ' + (payload.t || payload.k);
+      return dispatchShare(title, text);
+    }).then(function () { shareBusy = false; }, function () {
+      shareBusy = false;
+      toast('공유 링크를 만들지 못했어요.');
+    });
+  }
+
+  // ---- 상대방이 여는 #s=... 공유 카드 뷰 ----
+  function shareRegionLabel(r) {
+    if (r === 'US') return '미국';
+    if (r === 'JP') return '일본';
+    if (r === 'GB') return '영국';
+    return '국내';
+  }
+  function fmtShareAt(ts) {
+    var n = Number(ts);
+    if (!n || !isFinite(n)) return '';
+    var d = new Date(n);
+    if (isNaN(d.getTime())) return '';
+    return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ' 기준';
+  }
+  function shareCodeFromHash() {
+    var h = String(location.hash || '');
+    if (h.indexOf('#s=') !== 0) return null;
+    var raw = h.slice(3);
+    try { return decodeURIComponent(raw); } catch (e) { return raw; }
+  }
+  function clearShareHash() {
+    try { history.replaceState(null, '', location.pathname + location.search); }
+    catch (e) { try { location.hash = ''; } catch (e2) {} }
+  }
+  function openOutboundUrl(url) {
+    var u = safeHttpUrl(url);
+    if (!u) return;
+    if (HAS_BRIDGE) { call('openExternalUrl', u); return; }
+    try { window.open(u, '_blank', 'noopener'); } catch (e) { try { location.href = u; } catch (e2) {} }
+  }
+  function renderShareView(p) {
+    var core = p.t || p.k || '실시간 검색어';
+    var showHeadline = !!(p.k && meaningfulHeadline(core, p.k));
+    var meta = '';
+    if (p.c) meta += catBadgeHtml(p.c);
+    (p.src || []).forEach(function (b) { meta += '<span class="badge ' + badgeClass(b) + '">' + esc(b) + '</span>'; });
+    meta += '<span class="share-region" id="share-region">' + esc(shareRegionLabel(p.r)) + '</span>';
+    if (fmtShareAt(p.at)) meta += '<span class="share-at" id="share-at">' + esc(fmtShareAt(p.at)) + '</span>';
+    if (p.n) meta += '<span class="share-press" id="share-press">' + esc(p.n) + '</span>';
+    var h = '<div class="share-page">' +
+      '<header class="share-brand"><span class="share-logo">실검위젯</span><span class="share-brand-sub">공유된 실시간 검색어</span></header>' +
+      '<article class="share-card" id="share-card">' +
+      '<div class="share-head">' +
+      (showHeadline ? '<div class="headline-label">실제 핵심 제목</div>' : '') +
+      '<h1 class="share-title" id="share-title">' + esc(core) + '</h1>' +
+      (showHeadline ? '<div class="detail-orig-keyword" id="share-orig-keyword">원래 키워드 · ' + esc(p.k) + '</div>' : '') +
+      '<div class="meta-row share-meta" id="share-meta">' + meta + '</div>' +
+      '</div>' +
+      '</article>';
+    if (p.s) {
+      h += '<section class="summary-card share-summary" id="share-summary">' +
+        '<div class="summary-head"><span class="summary-icon">✨</span><span class="summary-title">핵심 요약</span></div>' +
+        '<div class="summary-body">' + renderSummaryHtml(p.s) + '</div>' +
+        '</section>';
+    }
+    if (p.u) {
+      h += '<div class="share-article-row"><button class="action-btn primary" id="share-article" type="button" data-url="' + esc(p.u) + '">기사 보기</button></div>';
+    }
+    h += '<div class="share-actions">' +
+      '<button class="action-btn primary" id="share-home" type="button">실검위젯 전체 순위 보기</button>' +
+      '<button class="action-btn" id="share-app" type="button">안드로이드 앱 받기</button>' +
+      '</div>' +
+      '<div class="share-note">실검위젯은 광고 없이 실시간 검색어를 모아 보여 주는 앱이에요.</div>' +
+      '</div>';
+    $('share-view').innerHTML = h;
+    document.title = '[실검] ' + core;
+  }
+  function hideShareView() {
+    shareViewActive = false;
+    var view = $('share-view');
+    if (view) { view.hidden = true; view.innerHTML = ''; }
+    var app = $('app');
+    if (app) app.hidden = false;
+    document.title = '실검위젯 · 광고 없는 실시간 검색어';
+  }
+  function exitShareView() {
+    hideShareView();
+    clearShareHash();
+    if (!normalAppStarted) startNormalApp();
+    else { try { applyTheme(); } catch (e) {} }
+  }
+  function shareFallbackToHome() {
+    hideShareView();
+    clearShareHash();
+    if (!normalAppStarted) startNormalApp();
+    toast('공유 링크가 손상되어 홈 화면으로 이동했어요.');
+  }
+  function startShareView(code) {
+    shareViewActive = true;
+    if (S.sheetOpen) { try { closeSheetVisual(); } catch (e) {} }
+    var app = $('app');
+    if (app) app.hidden = true;
+    var view = $('share-view');
+    view.hidden = false;
+    view.innerHTML = '<div class="share-page"><div class="share-loading">공유된 실검을 불러오는 중…</div></div>';
+    try { applyTheme(); } catch (e) {}
+    decodeSharePayload(code).then(function (payload) {
+      if (!shareViewActive) return;
+      if (!payload) { shareFallbackToHome(); return; }
+      renderShareView(payload);
+    }, function () {
+      if (!shareViewActive) return;
+      shareFallbackToHome();
+    });
+  }
+  $('share-view').addEventListener('click', function (ev) {
+    var t = ev.target;
+    if (!t || !t.closest) return;
+    var art = t.closest('#share-article');
+    if (art) { openOutboundUrl(art.getAttribute('data-url')); return; }
+    if (t.closest('#share-home')) { exitShareView(); return; }
+    if (t.closest('#share-app')) { openOutboundUrl(SHARE_APP_URL); return; }
+  });
+  // 테스트/디버그용 공유 유틸 노출(비밀값 없음)
+  window.__silgumShare = {
+    keys: SHARE_PAYLOAD_KEYS.slice(),
+    baseUrl: SHARE_BASE_URL,
+    summaryMax: SHARE_SUMMARY_MAX,
+    safeHttpUrl: safeHttpUrl,
+    normalize: normalizeSharePayload,
+    encode: encodeSharePayload,
+    decode: decodeSharePayload,
+    leadLine: shareLeadLine,
+    buildText: buildShareText
+  };
 
   // ---------------------------------------------------------------- bridge call wrapper
   var seq = 0;
@@ -1520,6 +2022,8 @@
     }
     var h = '<div class="sheet-card" role="dialog" aria-modal="true" aria-label="키워드 상세">' +
       '<div class="sheet-handle"></div>' +
+      '<div class="detail-top">' +
+      '<div class="detail-main">' +
       '<div class="detail-head">' +
       '<div class="detail-title-col">' +
       (dHeadline
@@ -1529,8 +2033,8 @@
         : '<div class="detail-title" id="detail-title">' + esc(cleanDisplayTitle(title)) + '</div>') +
       '</div>' +
       (overseas ? '<button class="pill-toggle" id="detail-orig-toggle">' + (st.showOriginal ? '번역 보기' : '원문 보기') + '</button>' : '') +
-      '<button class="close-btn" id="detail-close" aria-label="닫기">✕</button>' +
       '</div>';
+    var trendHtml = '';
     if (d) {
       var it = d.item || {};
       // v2.0.6 – 상세 헤더의 소스 배지 줄에도 해당 카테고리를 함께 보여 준다(목록 배지와 일관).
@@ -1546,10 +2050,18 @@
       if (it.naverTrendApplied) {
         var c = it.naverTrendChange;
         var changeText = c > 0.05 ? '전일 대비 ▲ ' + fmt1(c) + '%' : (c < -0.05 ? '전일 대비 ▼ ' + fmt1(Math.abs(c)) + '%' : '전일 대비 변동 없음');
-        h += '<div class="trend-box"><div class="trend-head">네이버 검색어 트렌드 · 최근 7일</div>' +
+        trendHtml = '<div class="trend-box"><div class="trend-head">네이버 검색어 트렌드 · 최근 7일</div>' +
           '<div class="trend-body">관심도 지수 ' + fmt1(it.naverTrend) + ' (기준 100) · ' + changeText + '</div></div>';
       }
     }
+    // v2.0.13 – 우측 상단(X 아래) 공유 버튼. 1번 탭 = 카톡 공유 창 바로 열기(미설치 시 시스템 공유 창 → 실패 시 클립보드).
+    h += '</div>' +
+      '<div class="detail-side">' +
+      '<button class="close-btn" id="detail-close" aria-label="닫기">✕</button>' +
+      '<button class="share-btn" id="detail-share" type="button" aria-label="카카오톡으로 공유" title="카카오톡 공유 (미설치 시 시스템 공유)">' + SHARE_ICON_SVG + '<span>공유</span></button>' +
+      '</div>' +
+      '</div>' +
+      trendHtml;
     h += '<div class="sheet-scroll" id="detail-scroll">';
     if (st.error) {
       h += '<div class="empty">' + esc(st.error) + '</div>';
@@ -2333,6 +2845,7 @@
   $('detail-sheet').addEventListener('click', function (ev) {
     var t = ev.target;
     if (t.closest('#detail-close')) { closeSheet(); return; }
+    if (t.closest('#detail-share')) { onShareDetail(); return; }
     if (t.closest('#detail-orig-toggle')) {
       var st = S.detail;
       if (!st) return;
@@ -2419,6 +2932,8 @@
   }
 
   function refreshUpdate(force) {
+    // v2.0.13 – 상대방 공유 카드 뷰(#s=...)에서는 앱 데이터·업데이트 확인을 부르지 않는다.
+    if (shareViewActive) return Promise.resolve(null);
     // 30분 TTL: 복귀(visibilitychange/focus/네이티브 onResume) 때마다 불려도 30분이 지나지 않았으면 캐시를 쓴다.
     if (!force && S.update.result && S.update.checkedAt && Date.now() - S.update.checkedAt < UPDATE_TTL_MS) {
       applyUpdateBanner();
@@ -2790,11 +3305,29 @@
       if (document.visibilityState === 'visible') refreshUpdate(false);
     });
     window.addEventListener('focus', function () { refreshUpdate(false); });
+    // v2.0.13 – 주소의 #s=... 공유 링크가 바뀌면 공유 카드 뷰로 전환한다.
+    window.addEventListener('hashchange', function () {
+      var sc = shareCodeFromHash();
+      if (sc !== null) { startShareView(sc); return; }
+      if (shareViewActive) {
+        hideShareView();
+        if (!normalAppStarted) startNormalApp();
+      }
+    });
   }
 
   // ---------------------------------------------------------------- init
   function init() {
     wire();
+    // v2.0.13 – 공유 링크(#s=...)로 열었으면 앱 목록을 부르지 않고 상대방용 단일 실검 카드 뷰만 보여 준다.
+    var shareCode = shareCodeFromHash();
+    if (shareCode !== null) { startShareView(shareCode); return; }
+    startNormalApp();
+  }
+
+  function startNormalApp() {
+    if (normalAppStarted) return;
+    normalAppStarted = true;
     if (IS_DEMO) {
       $('demo-banner').hidden = false;
       buildDemoGeoData();
@@ -2894,10 +3427,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.9', versionCode: 21, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.10', versionCode: 22, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.9', latestVersion: '2.0.9',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.9/silgum-widget-v2.0.9.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.10', latestVersion: '2.0.10',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.10/silgum-widget-v2.0.10.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
