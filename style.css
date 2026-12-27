@@ -413,16 +413,22 @@ footer { margin-top: 18px; text-align: center; font-size: 10.5px; color: var(--t
 .detail-main { flex: 1; min-width: 0; }
 .detail-head { padding-top: 0; }
 .detail-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+/* v2.0.14 – `공유` + `링크 복사` 를 한 줄에 나란히. 좁은 화면에서도 줄바꿈·겹침 없음(nowrap + 말줄임 없이 짧은 라벨). */
+.detail-side-btns { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: nowrap; }
 .detail-head .pill-toggle { margin: 0 0 0 2px; }
 .share-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  height: 32px; padding: 0 10px 0 8px; border-radius: 16px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  height: 32px; padding: 0 9px 0 7px; border-radius: 16px;
   background: var(--accent-soft); color: var(--accent);
-  font-size: 12px; font-weight: 800; white-space: nowrap;
+  font-size: 11.5px; font-weight: 800; white-space: nowrap;
   border: 1px solid transparent;
 }
-.share-btn .share-ico { width: 14px; height: 14px; flex: none; }
+.share-btn.copy-link-btn { background: var(--surface-alt); color: var(--text); }
+.share-btn .share-ico, .share-btn .copy-ico { width: 13px; height: 13px; flex: none; }
 .share-btn:active { filter: brightness(.95); }
+@media (max-width: 370px) {
+  .share-btn { height: 30px; padding: 0 7px 0 6px; font-size: 11px; }
+}
 
 /* ---------- v2.0.13 공유 링크(#s=...) 상대방 카드 뷰 ---------- */
 .share-view {

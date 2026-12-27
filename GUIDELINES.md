@@ -3,7 +3,7 @@
 이 문서는 상훈님이 스크린샷·메시지로 짚어 준 피드백을 모아 확정한 **실검위젯(Silgum Widget · `com.eastmary.silgum`)의 단일 기준**이다.
 앞으로 모든 버전 수정·배포는 이 가이드라인과 영구 회귀 테스트(`tests/regression/`)를 통과한 뒤에만 진행한다.
 
-- 최신 버전: **v2.0.10** (`versionCode 22`) · 웹 **web-2.0.13**
+- 최신 버전: **v2.0.11** (`versionCode 23`) · 웹 **web-2.0.14**
 - 공개 저장소: `Eastmary-creator/silgum-widget` (웹 UI = GitHub Pages, APK = Releases Latest)
 - 작업 경로: `/workspace/work/silgum-widget`
 - 영구 회귀 테스트: `tests/regression/regression_cases.json` + `tests/java/RegressionTest.java` + `tests/web/test_web_ui.py` + `tests/java/SummaryLiveTest.java`
@@ -96,6 +96,7 @@
 | 2026-12-27 | v2.0.8 / web-2.0.11 | ① `이재명` — 카테고리 `경제` 오분류 + 제목이 `이재명` 3글자 단독 ② `유재석 그날 난리` — 상세는 `이소라 가요제 상금 분실 해프닝 전말`인데 목록은 그대로 ③ `이틀째 최강 밤사이 강한` — 상세는 `전국 이틀째 최강 한파와 폭설로 피해 확산`인데 목록은 잘린 조각 | 목록 제목에도 실제 핵심 제목 즉시 반영(`headline` > `shortTitle` > 원래 키워드 · `원래 키워드 · …` 보조) · 상세 AI 요약 후 비-기타도 재분류(`summary_reclass_v1` 요약당 1회) · 정치 분류 규칙 강화 · 라벨 없는 첫 줄 제목 구제 | REG-10 · REG-11 · SummaryLiveTest(실호출) |
 | 2026-12-27 | v2.0.9 / web-2.0.12 | 해외 탭(`미국`) 목록이 `1. 브라이언 플로레스`, `2. 제이든 다니엘스`, `3. 케빈 오코넬`, `4. 존 콜린스`, `5. 오피스`처럼 이름만 뜨는데 상세 모달은 `워싱턴의 브라이언 플로레스 감독 영입설과 논란`으로 깔끔하게 나옴 → 해외 목록(`미국 · 일본 · 영국`)에도 핵심 제목 반영 · 홈 화면 위젯이 16위까지만 나오고 17~20위가 비어 있음 | 해외 배치 `shortTitle`(추가 호출 0회) · `attachListTitles` 해외 목록 적용 · `headline > shortTitle > koTitle` · `원래 키워드 · {koTitle}` 보조 · 상세 headline 즉시 목록 반영 · `.ov-mid` 412px 레이아웃 · `DomesticBackfill` 로 위젯·네이티브 목록도 네이버 많이 본 뉴스 → 사회 → 경제 순 20위 보충 · 위젯 제목 캐시 headline/shortTitle 표시 | REG-12 · REG-13 · SummaryLiveTest(실호출: Brian Flores·shooting) |
 | 2026-12-27 | v2.0.10 / web-2.0.13 | 상세 모달 우측 상단(파란 동그라미 자리)에 실검 공유 버튼 추가 + "카톡공유창까지 바로뜨게해줘" | 상세 모달 우측 상단(X 아래) `공유` 버튼(국내·해외 동일) · 무서버 `#s=...` 링크(`s1.` deflate-raw / `s0.` UTF-8 폴백 · 요약 1,600자 상한 · http/https만) · 카톡 직접 공유(`Intent.setPackage("com.kakao.talk")`) → 시스템 공유 창(`createChooser`) → 클립보드 폴백 · 상대방 단일 실검 카드 뷰(`실제 핵심 제목`·`원래 키워드`·배지·3섹션 요약·`기사 보기`·`실검위젯 전체 순위 보기`·`안드로이드 앱 받기`) · 손상/잘린 링크 안전 폴백 | REG-14 |
+| 2026-12-27 | v2.0.11 / web-2.0.14 | 실기기(v2.0.10)에서 `공유`를 누르니 "나와의 채팅"에 바로 공유됨 → "공유할 대상을 선택하게 하던지, 아니면 링크 복사 누르는 버튼을 만들던지" | `공유` = 카카오톡 `setPackage("com.kakao.talk")` 강제 호출 제거 → `Intent.createChooser` **기본 공유 창(대상 선택)** 바로 열기(실패 시에만 클립보드 폴백, manifest 카카오톡 `<queries>` 제거) · `공유` 옆 **`링크 복사`** 버튼 추가(순수 `#s=...` 공유 URL만 복사 + `공유 링크를 복사했어요` 토스트 · `SilgumBridge.copyText` → `navigator.clipboard` → `execCommand` 폴백) · 국내·해외 상세 모달 같은 한 줄 배치 | REG-14 |
 
 ---
 
@@ -103,11 +104,11 @@
 
 - **실행 한 줄**: `bash tests/regression/run_regression.sh` (전체: 오프라인 Java 10종 + 실호출·실네트워크 3종 + Playwright 웹 UI)
 - **빠른 오프라인**: `bash tests/regression/run_regression.sh --offline`
-- **매니페스트**: `tests/regression/regression_cases.json` — `REG-1`~`REG-14` 각 항목의 입력·기대·`coveredBy` 매핑(14 groups · 49 cases).
+- **매니페스트**: `tests/regression/regression_cases.json` — `REG-1`~`REG-14` 각 항목의 입력·기대·`coveredBy` 매핑(14 groups · 51 cases).
 - **구성**
-  - `tests/java/RegressionTest.java`: 가이드라인의 핵심 로직을 오프라인으로 재검증(86 checks · v2.0.8 REG-10/REG-11 18 checks + v2.0.9 REG-12 10 · REG-13 10 + v2.0.10 REG-14 12 checks 포함).
+  - `tests/java/RegressionTest.java`: 가이드라인의 핵심 로직을 오프라인으로 재검증(89 checks · v2.0.8 REG-10/REG-11 18 checks + v2.0.9 REG-12 10 · REG-13 10 + v2.0.10 REG-14 12 + v2.0.11 REG-14 15 checks 포함).
   - `tests/java/SummaryLiveTest.java`: 금고 `GEMINI_API_KEY` + NAVER 키로 `김영희 KBS 대상 수상` · `유재석, 가요제 난리` · `인도 기업` 실제 요약 + v2.0.8 `이재명` 실호출 요약(headline)·배치 분류(정치)·shortTitle + v2.0.9 해외 실호출(`Brian Flores` → `스포츠`·`브라이언 플로레스`·`워싱턴의 브라이언 플로레스 감독 영입설과 논란`, `shooting` → `총격 사건`·촬영 0건) 검증(33 checks). 결과 fixture 는 `tests/fixtures/summary_live_v207.json` · `summary_live_v208.json` · `summary_live_v209.json`(갱신: `… SummaryLiveTest tests/fixtures save`).
-  - `tests/web/test_web_ui.py`: Playwright 웹 UI 회귀(v2.0.10 244 + v2.0.11 26 + v2.0.12 15 + v2.0.13 REG-14 33 = **318 checks**). 실제 Gemini 출력 fixture 로 섹션 분리·headline UI·목록 핵심 제목(`headline`/`shortTitle`/원래 키워드 보조)·비-기타 재분류(`이재명` 경제→정치)·해외 목록 핵심 제목(`미국 · 일본 · 영국`, 412px 레이아웃)·데모·공유 버튼/링크/상대방 카드 뷰까지 검증.
+  - `tests/web/test_web_ui.py`: Playwright 웹 UI 회귀(총 **330 checks**, 그중 REG-14 공유·링크 복사 46 = v2.0.13 32 + v2.0.14 14). 실제 Gemini 출력 fixture 로 섹션 분리·headline UI·목록 핵심 제목(`headline`/`shortTitle`/원래 키워드 보조)·비-기타 재분류(`이재명` 경제→정치)·해외 목록 핵심 제목(`미국 · 일본 · 영국`, 412px 레이아웃)·데모·공유 버튼/링크/상대방 카드 뷰까지 검증.
   - 기존 회귀: `SummaryTest` · `TopicClassifierTest` · `TrendDirectionTest` · `WidgetRefreshPolicyTest` · `WidgetSizingTest` · `KeywordTranslatorTest` · `ImageExtractTest` · `AppUpdateTest` · `NaverApiHubTest` · `CoreLiveTest` · `CategoryRankingTest`.
 - **새 요구를 받으면**
   1. 이 문서 §6 표에 날짜·버전·피드백·반영·회귀 번호를 한 줄 추가한다.
@@ -116,16 +117,20 @@
 
 ---
 
-## 8. 공유 — 서버 없이 링크로 실검 카드 공유 (v2.0.10 / web-2.0.13)
+## 8. 공유 — 서버 없이 링크로 실검 카드 공유 (v2.0.11 / web-2.0.14)
 
 - **무서버 `#s=...`**: `https://eastmary-creator.github.io/silgum-widget/#s=...` — 서버 비용 0원, GitHub Pages 정적 주소 그대로. 공유용 서버·단축 URL·외부 저장소는 두지 않는다.
 - **공개 정보만(compact keys)**: `v`(1) · `t`(핵심 제목) · `k`(원래 키워드) · `c`(카테고리) · `src`(소스 배지 배열) · `s`(요약 마크다운: 핵심 요약 / 주요 내용 / 함께 나온 소식) · `u`(대표 기사 URL) · `n`(언론사명) · `at`(기준 시각) · `r`(국내/미국/일본/영국).
   - **절대 금지: 비공개 값 0건** — `GEMINI_API_KEY`·NAVER 키 등 API 키, `AIza...`, 사용자 설정, 기기 정보, 토큰은 공유 페이로드에 절대 넣지 않는다. 페이로드는 위 10개 키만 명시적으로 구성하고, 해독 시에도 10개 키 외의 값은 버린다.
 - **인코딩**: 가능한 환경에서 `deflate-raw` + base64url(`s1.`), 미지원/실패 시 UTF-8 base64url(`s0.`) 안전 폴백. 요약은 **1,600자 상한**(줄 단위 절단, 이모지 코드포인트 안 깨짐).
 - **안전한 URL만 허용**: `https://` 또는 `http://`만 허용하고 `javascript:`·`data:` 등은 차단한다(인코딩·디코딩 양쪽 검증). 잘못된 URL은 `기사 보기` 버튼 자체를 그리지 않는다.
-- **공유 버튼**: 상세 모달 우측 상단(`X` 아래 우측 칼럼)에 아이콘 + `공유` 버튼 — **국내·해외 상세 모달 동일**. 1번 탭 = **카카오톡 공유 창 바로 열기**(`SilgumBridge.shareText` → `Intent(ACTION_SEND)` + `setType("text/plain")` + `setPackage("com.kakao.talk")`) → 미설치/예외 시 **안드로이드 시스템 공유 창**(`Intent.createChooser`) → 그것도 실패하면 `{ok:false}` → 웹이 `navigator.share` → **클립보드 복사 + `"공유 링크를 복사했어요!"` 토스트**.
-  - 카카오 SDK·앱 키·외부 서버는 추가하지 않는다(순수 Android Intent만 사용, Android 11+ 패키지 가시성 `queries`에 `com.kakao.talk`만 선언).
+- **`공유` 버튼 — 기본 공유 창(대상 선택)**: 상세 모달 우측 상단(`X` 아래 우측 칼럼)에 아이콘 + `공유` 버튼 — **국내·해외 상세 모달 동일**. 1번 탭 = `SilgumBridge.shareText` → `Intent(ACTION_SEND)` + `setType("text/plain")` + `EXTRA_SUBJECT`/`EXTRA_TEXT` → **`Intent.createChooser(send, "공유하기")` 를 바로 `startActivity`** → 사용자가 카카오톡 친구/채팅방·문자·메모 등 공유 대상을 직접 고른다.
+  - **`setPackage("com.kakao.talk")` 강제 호출 금지(v2.0.10 의 카톡 직행·manifest `<queries>` 제거)** — v2.0.10 실기기에서 "나와의 채팅"으로 바로 공유되던 문제 수정. 기본 공유 창은 패키지 가시성(`<queries>`)이 필요 없다.
+  - `createChooser` 실행 실패/예외 시에만 `{ok:false}` → 웹이 `navigator.share` → **클립보드 복사 + `"공유 링크를 복사했어요"` 토스트**로 폴백.
   - 공유 텍스트 형식: `[실검] {핵심 제목}` / `{핵심 요약 1줄}` / 빈 줄 / `자세히 보기 👇` / `https://eastmary-creator.github.io/silgum-widget/#s=...`.
+- **`링크 복사` 버튼 — 순수 `#s=...` 공유 URL만 복사**: 상세 모달 우측 상단 `공유` **옆에 나란히**(`.detail-side-btns` 한 줄 · 국내·해외 동일, 360px·412px 좁은 화면에서도 줄바꿈·겹침 없음). 탭하면 공유 창 없이 **공유 URL(`https://eastmary-creator.github.io/silgum-widget/#s=...`)만** 클립보드에 복사하고 **`공유 링크를 복사했어요`** 토스트를 띄운다(제목·요약 텍스트 미포함).
+  - 복사 순서: 네이티브 `SilgumBridge.copyText`(`ClipboardManager.setPrimaryClip(ClipData.newPlainText(...))` → `{ok:true}`) → 미지원/실패 시 `navigator.clipboard.writeText` → `document.execCommand('copy')` 폴백. 모두 실패하면 `복사하지 못했어요.`.
+  - 카카오 SDK·앱 키·외부 서버는 추가하지 않는다(순수 Android Intent·ClipboardManager만 사용).
 - **상대방 화면(`#s=...`)**: 앱이 없어도 브라우저로 열자마자 **단일 실검 카드 뷰** — `실제 핵심 제목`, `원래 키워드`, 카테고리/소스 배지, `핵심 요약` / `주요 내용` / `함께 나온 소식`, `기사 보기`, 하단 `실검위젯 전체 순위 보기`(해시를 비우고 정상 홈으로) / `안드로이드 앱 받기`(GitHub Releases Latest).
 - **손상·잘린 링크**: `#s=bad`·`#s=s1.abc` 같은 링크가 들어와도 앱이 깨지지 않고 `"공유 링크가 손상되어 홈 화면으로 이동했어요."` 토스트 후 해시를 지우고 정상 홈 화면으로 안전 폴백한다.
-- **회귀**: `REG-14` — 공유 버튼 국내·해외 412px 겹침 없음 · `#s=...` 왕복 무손실(한글·따옴표·이모지) · 비공개 키 0건 + `javascript:` 차단 · 손상 링크 폴백 · `SilgumBridge.shareText` 카톡 → 시스템 공유 창 → 클립보드 순서 · 웹 `navigator.share`/클립보드 폴백.
+- **회귀**: `REG-14` — 공유·링크 복사 버튼 국내·해외 412px·360px 겹침 없음 · `#s=...` 왕복 무손실(한글·따옴표·이모지) · 비공개 키 0건 + `javascript:` 차단 · 손상 링크 폴백 · `SilgumBridge.shareText` 기본 공유 창(`createChooser`) 바로 열기·`setPackage` 강제 호출 없음 · `링크 복사` = 순수 `#s=...` URL + 토스트 · `SilgumBridge.copyText` → `navigator.clipboard` → `execCommand` 폴백.

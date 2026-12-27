@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.13)
+/* 실검위젯 웹 UI (web-2.0.14)
+ * - v2.0.14 (v2.0.11): 상세 모달 `공유` → 안드로이드 기본 공유 창(대상 선택, 카톡 강제 지정 제거) + `공유` 옆 `링크 복사` 버튼(순수 `#s=...` 공유 URL만 복사 · SilgumBridge.copyText → navigator.clipboard → execCommand)
  * - v2.0.13 (v2.0.10): 상세 모달 우측 상단 `공유` 버튼(카톡 공유 창 우선 → 시스템 공유 창 → 클립보드) + 무서버 공유 링크 `#s=...`(deflate-raw base64url `s1.` / UTF-8 base64url `s0.` 폴백) + 상대방 단일 실검 카드 뷰
  * - v2.0.12 (v2.0.9): 해외 탭(미국·일본·영국) 목록에도 핵심 제목(headline > shortTitle > koTitle) 즉시 반영 + 상세 headline 을 목록에 즉시 반영
  * - v2.0.11 (v2.0.8): 목록 제목에도 실제 핵심 제목(headline/shortTitle) 즉시 반영(원래 키워드 보조 표기) + 상세 AI 요약 후 비-기타 오분류도 재분류
@@ -22,12 +23,13 @@
  *     translateKeyword(reqId, text, from, to)
  *     getSettings(reqId) / saveSettings(reqId, json) / testGemini(reqId)
  *     getAppInfo(reqId) / checkUpdate(reqId, force) / openExternalUrl(reqId, url)
+ *     shareText(reqId, title, text)  → { ok, via:'chooser' } (기본 공유 창, v2.0.11) / copyText(reqId, text) → { ok } (네이티브 클립보드)
  *     openKeySettings(reqId) / openWidgetSettings(reqId) / getLaunchKeyword(reqId)
  */
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.13';
+  var WEB_UI_VERSION = 'web-2.0.14';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -193,16 +195,22 @@
       legacyCopy(text, doneMsg);
     }
   }
-  function legacyCopy(text, msg) {
+  /** v2.0.14 – execCommand('copy') 로 복사하고 성공 여부를 돌려준다(토스트 없음). */
+  function legacyCopyRaw(text) {
     try {
       var ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed'; ta.style.opacity = '0';
       document.body.appendChild(ta); ta.select();
-      document.execCommand('copy');
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e0) { ok = false; }
       document.body.removeChild(ta);
-      toast(msg || '요약 내용을 복사했어요.');
-    } catch (e) { toast('복사하지 못했어요.'); }
+      return !!ok;
+    } catch (e) { return false; }
+  }
+  function legacyCopy(text, msg) {
+    if (legacyCopyRaw(text)) toast(msg || '요약 내용을 복사했어요.');
+    else toast('복사하지 못했어요.');
   }
 
   // ---------------------------------------------------------------- v2.0.13 공유 (무서버 #s=... · 카톡/시스템 공유 · 상대방 카드 뷰)
@@ -216,6 +224,8 @@
   var SHARE_ALLOWED_BADGES = ['구글', '시그널', '네이트', '뉴스', '네이버 트렌드'];
   var SHARE_PAYLOAD_KEYS = ['v', 't', 'k', 'c', 'src', 's', 'u', 'n', 'at', 'r'];
   var SHARE_ICON_SVG = '<svg class="share-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"></path></svg>';
+  // v2.0.14 – `링크 복사` 버튼 아이콘(겹친 네모 = 복사)
+  var COPY_ICON_SVG = '<svg class="copy-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2.5"></rect><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"></path></svg>';
   var shareViewActive = false;
   var normalAppStarted = false;
   var shareBusy = false;
@@ -527,14 +537,30 @@
     lines.push(link);
     return lines.join('\n');
   }
+  /**
+   * v2.0.14 – 클립보드 복사(공유 폴백 · `링크 복사` 공용).
+   * 순서: 네이티브 SilgumBridge.copyText(WebView 에서 가장 안정적) → navigator.clipboard → execCommand('copy').
+   * 성공 시 '공유 링크를 복사했어요' 토스트, 모두 실패 시 '복사하지 못했어요.'.
+   */
   function copyShareLink(text) {
     return new Promise(function (resolve) {
-      var done = function () { toast('공유 링크를 복사했어요!'); resolve('copy'); };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, function () { legacyCopy(text, '공유 링크를 복사했어요!'); resolve('copy'); });
+      var finish = function (ok) {
+        toast(ok ? '공유 링크를 복사했어요' : '복사하지 못했어요.');
+        resolve(ok ? 'copy' : 'fail');
+      };
+      var viaWeb = function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { finish(true); }, function () { finish(legacyCopyRaw(text)); });
+        } else {
+          finish(legacyCopyRaw(text));
+        }
+      };
+      if (HAS_BRIDGE && bridge && typeof bridge.copyText === 'function') {
+        request('copyText', [text]).then(function (res) {
+          if (res && res.ok) finish(true); else viaWeb();
+        }, function () { viaWeb(); });
       } else {
-        legacyCopy(text, '공유 링크를 복사했어요!');
-        resolve('copy');
+        viaWeb();
       }
     });
   }
@@ -550,7 +576,7 @@
     }
     return copyShareLink(text);
   }
-  /** 네이티브 shareText(카톡 우선 → 시스템 공유 창) → 실패/미지원 시 웹 폴백(클립보드). */
+  /** 네이티브 shareText(기본 공유 창) → 실패/미지원 시 웹 폴백(클립보드). v2.0.11: 카톡 강제 지정 없이 기본 공유 창. */
   function dispatchShare(title, text) {
     if (HAS_BRIDGE && bridge && typeof bridge.shareText === 'function') {
       return request('shareText', [title, text]).then(function (res) {
@@ -574,6 +600,23 @@
       var text = buildShareText(payload.t || payload.k, lead, link);
       var title = '[실검] ' + (payload.t || payload.k);
       return dispatchShare(title, text);
+    }).then(function () { shareBusy = false; }, function () {
+      shareBusy = false;
+      toast('공유 링크를 만들지 못했어요.');
+    });
+  }
+  /** v2.0.14 – `링크 복사`: 공유 창 없이 순수 `#s=...` 공유 URL만 클립보드에 복사하고 토스트를 띄운다. */
+  function onCopyShareLink() {
+    var st = S.detail;
+    if (!st) return;
+    if (shareBusy) return;
+    if (!st.detail) { toast('요약을 불러오는 중이에요. 잠시 후 다시 눌러 주세요.'); return; }
+    var payload = buildSharePayload();
+    if (!payload) { toast('공유할 내용이 없어요.'); return; }
+    shareBusy = true;
+    encodeSharePayload(payload).then(function (code) {
+      var link = SHARE_BASE_URL + '#s=' + code;
+      return copyShareLink(link);
     }).then(function () { shareBusy = false; }, function () {
       shareBusy = false;
       toast('공유 링크를 만들지 못했어요.');
@@ -2054,11 +2097,14 @@
           '<div class="trend-body">관심도 지수 ' + fmt1(it.naverTrend) + ' (기준 100) · ' + changeText + '</div></div>';
       }
     }
-    // v2.0.13 – 우측 상단(X 아래) 공유 버튼. 1번 탭 = 카톡 공유 창 바로 열기(미설치 시 시스템 공유 창 → 실패 시 클립보드).
+    // v2.0.14 – 우측 상단(X 아래) `공유`(기본 공유 창 · 대상 선택) + `링크 복사`(순수 #s=... URL) 한 줄 배치. 국내·해외 상세 공통.
     h += '</div>' +
       '<div class="detail-side">' +
       '<button class="close-btn" id="detail-close" aria-label="닫기">✕</button>' +
-      '<button class="share-btn" id="detail-share" type="button" aria-label="카카오톡으로 공유" title="카카오톡 공유 (미설치 시 시스템 공유)">' + SHARE_ICON_SVG + '<span>공유</span></button>' +
+      '<div class="detail-side-btns">' +
+      '<button class="share-btn" id="detail-share" type="button" aria-label="공유하기" title="공유할 앱 선택">' + SHARE_ICON_SVG + '<span>공유</span></button>' +
+      '<button class="share-btn copy-link-btn" id="detail-copy-link" type="button" aria-label="링크 복사" title="공유 링크만 복사">' + COPY_ICON_SVG + '<span>링크 복사</span></button>' +
+      '</div>' +
       '</div>' +
       '</div>' +
       trendHtml;
@@ -2846,6 +2892,7 @@
     var t = ev.target;
     if (t.closest('#detail-close')) { closeSheet(); return; }
     if (t.closest('#detail-share')) { onShareDetail(); return; }
+    if (t.closest('#detail-copy-link')) { onCopyShareLink(); return; }
     if (t.closest('#detail-orig-toggle')) {
       var st = S.detail;
       if (!st) return;
@@ -3427,10 +3474,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.10', versionCode: 22, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.11', versionCode: 23, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.10', latestVersion: '2.0.10',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.10/silgum-widget-v2.0.10.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.11', latestVersion: '2.0.11',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.11/silgum-widget-v2.0.11.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
