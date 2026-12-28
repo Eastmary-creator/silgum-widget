@@ -1,4 +1,5 @@
-/* 실검위젯 웹 UI (web-2.0.15)
+/* 실검위젯 웹 UI (web-2.0.16)
+ * - v2.0.16 (v2.0.13): 동명이인(다른 직함·지역) 사진·기사 차단(NamesakeGuard 웹 미러) + 대표 사진은 핵심 제목·요약 토큰이 겹치는 기사에서만
  * - v2.0.15 (v2.0.12): 동음이의어·무관 기사 배제(빈 '함께 나온 소식' 섹션 숨김) + 목록 초기 배치 분류에 대표 기사 제목·짧은 스니펫 전달(추가 호출 0회)
  * - v2.0.14 (v2.0.11): 상세 모달 `공유` → 안드로이드 기본 공유 창(대상 선택, 카톡 강제 지정 제거) + `공유` 옆 `링크 복사` 버튼(순수 `#s=...` 공유 URL만 복사 · SilgumBridge.copyText → navigator.clipboard → execCommand)
  * - v2.0.13 (v2.0.10): 상세 모달 우측 상단 `공유` 버튼(카톡 공유 창 우선 → 시스템 공유 창 → 클립보드) + 무서버 공유 링크 `#s=...`(deflate-raw base64url `s1.` / UTF-8 base64url `s0.` 폴백) + 상대방 단일 실검 카드 뷰
@@ -30,7 +31,7 @@
 (function () {
   'use strict';
 
-  var WEB_UI_VERSION = 'web-2.0.15';
+  var WEB_UI_VERSION = 'web-2.0.16';
   var UPDATE_TTL_MS = 30 * 60 * 1000;
   var STALE_MS = 10 * 60 * 1000;
   var GEOS = ['US', 'JP', 'GB'];
@@ -410,6 +411,7 @@
     var origKw = st.keyword || d.keyword || (d.item && d.item.keyword) || '';
     var kw = [origKw, d.koTitle || ''].join(' ').trim();
     var text = sumProcessSummary(raw, kw);
+    text = namesakeTextFor(st, d, text);
     if (!orig && text) text = sumLocalizeNames(text, origKw, d.koTitle || '');
     return capShareSummary(text);
   }
@@ -674,9 +676,12 @@
       '</div>' +
       '</article>';
     if (p.s) {
+      var shareMd = p.s;
+      var nsgShare = nsGuard(p.k, [p.t, p.k]);
+      if (nsgShare && nsgShare.refPerson) shareMd = nsFilterText(nsgShare, shareMd);
       h += '<section class="summary-card share-summary" id="share-summary">' +
         '<div class="summary-head"><span class="summary-icon">✨</span><span class="summary-title">핵심 요약</span></div>' +
-        '<div class="summary-body">' + renderSummaryHtml(p.s) + '</div>' +
+        '<div class="summary-body">' + renderSummaryHtml(shareMd) + '</div>' +
         '</section>';
     }
     if (p.u) {
@@ -1533,8 +1538,9 @@
     var summary = d.summaryPlain || d.summaryKo || '';
     if (summary.length > 900) summary = summary.substring(0, 900);
     var titles = [];
-    ['rssNews', 'apiNews'].forEach(function (name) {
-      var list = d[name] || [];
+    var nsViewCat = computeNamesakeView(state, d);
+    var nsLists = nsViewCat ? [nsViewCat.rssNews, nsViewCat.apiNews] : [d.rssNews || [], d.apiNews || []];
+    nsLists.forEach(function (list) {
       list.forEach(function (n) {
         if (!n || titles.length >= 3) return;
         var raw = n.title || '';
@@ -2154,6 +2160,11 @@
     var it = d.item || {};
     var orig = st.showOriginal;
     var h = '';
+    // v2.0.16 – 동명이인(다른 직함·지역) 기사·사진을 웹에서도 한 번 더 거른다.
+    var nsView = computeNamesakeView(st, d);
+    st._nsView = nsView;
+    var apiList = nsView ? nsView.apiNews : (d.apiNews || []);
+    var rssList = nsView ? nsView.rssNews : (d.rssNews || []);
 
     // ✨ 핵심 요약 (네이티브가 내려준 텍스트를 화면에 그리기 직전에 품질 후처리)
     var sumRaw = orig ? (d.summaryOrig || d.summaryKo || '') : (d.summaryKo || '');
@@ -2162,6 +2173,7 @@
     var sumOrigKeyword = st.keyword || d.keyword || it.keyword || '';
     var sumKeyword = [sumOrigKeyword, d.koTitle || ''].join(' ').trim();
     var sumText = sumProcessSummary(sumRaw, sumKeyword);
+    sumText = namesakeTextFor(st, d, sumText);
     if (!orig && sumText) sumText = sumLocalizeNames(sumText, sumOrigKeyword, d.koTitle || '');
     var tag = d.summaryTag || (sumText ? '뉴스 정리' : '');
     h += '<div class="summary-card">' +
@@ -2189,16 +2201,16 @@
     }
 
     // 네이버 최신 뉴스 (API, 국내 + 키 있을 때만)
-    if (d.hasNaverApi && d.apiNews && d.apiNews.length) {
+    if (d.hasNaverApi && apiList.length) {
       h += '<div class="news-section-head"><span class="label">네이버 최신 뉴스</span><span class="src">네이버 API HUB</span></div>' +
-        '<div class="news-list">' + d.apiNews.map(function (n) { return newsRowHtml(n, false); }).join('') + '</div>';
+        '<div class="news-list">' + apiList.map(function (n) { return newsRowHtml(n, false); }).join('') + '</div>';
     }
 
     // 관련 뉴스 (RSS / 많이 본 뉴스)
-    if (d.rssNews && d.rssNews.length) {
-      h += '<div class="news-section-head"><span class="label">관련 뉴스 ' + (d.rssTotal || d.rssNews.length) + '</span><span class="src">' + esc(d.contextLabel || '') + '</span></div>' +
-        '<div class="news-list">' + d.rssNews.map(function (n) { return newsRowHtml(n, orig); }).join('') + '</div>';
-    } else if (!(d.hasNaverApi && d.apiNews && d.apiNews.length)) {
+    if (rssList.length) {
+      h += '<div class="news-section-head"><span class="label">관련 뉴스 ' + (rssList.length) + '</span><span class="src">' + esc(d.contextLabel || '') + '</span></div>' +
+        '<div class="news-list">' + rssList.map(function (n) { return newsRowHtml(n, orig); }).join('') + '</div>';
+    } else if (!(d.hasNaverApi && apiList.length)) {
       h += '<div class="empty" style="padding:26px 8px 10px">관련 기사가 아직 없어요. 아래 검색 버튼으로 바로 찾아볼 수 있어요.</div>';
     }
     return h;
@@ -2309,6 +2321,14 @@
           return;
         }
         cur.deep.status = 'done';
+        if (cur.detail) {
+          var nsgDeep = namesakeGuardForDetail(cur, cur.detail);
+          if (nsgDeep) {
+            if (res.text) res.text = nsFilterText(nsgDeep, res.text);
+            if (res.plain) res.plain = nsFilterText(nsgDeep, res.plain);
+            if (res.sources && res.sources.length) res.sources = nsFilterNews(nsgDeep, res.sources, Date.now()).kept;
+          }
+        }
         cur.deep.data = res;
         cur.deep.open = true;
         renderDetail();
@@ -2864,6 +2884,231 @@
     return out;
   }
 
+  // ---------------------------------------------------------------- v2.0.16 (v2.0.13) – 동명이인(다른 직함·지역) 사진·기사 차단 가드
+  // 네이티브 NamesakeGuard 와 같은 규칙을 웹에서도 한 번 더 적용한다(구버전 APK 로도 잘못된 사진·기사를 숨김).
+  var NS_STALE_GAP_MS = 7 * 24 * 60 * 60 * 1000;
+  var NS_AMBIGUOUS = { '눈': 1, '비': 1, '배': 1, '말': 1, '차': 1, '밤': 1, '김': 1, '장': 1, '선': 1, '발': 1, '손': 1 };
+  var NS_PARTICLES = ['에서는', '에게서', '으로는', '까지는', '부터는', '이라는', '이라며', '이었던', '에서', '에게', '한테', '으로', '까지', '부터', '보다', '처럼', '같이', '밖에', '마저', '조차', '라며', '이며', '이다', '라고', '라는', '은', '는', '이', '가', '을', '를', '에', '의', '와', '과', '도', '만', '로'];
+  var NS_STOP = {};
+  ['같은', '이런', '그런', '저런', '대한', '관련', '이슈', '실검', '뉴스', '오늘', '어제', '내일', '최신', '속보', '단독', '종합', '기자', '사진', '영상',
+   '경우', '때문', '이번', '지금', '현재', '것으로', '있는', '없는', '하는', '되는', '한다', '된다', '이다', '아니다', '위해', '대해', '그리고', '하지만', '그러나',
+   '또는', '모든', '여러', '다시', '매우', '정말', '이날', '이후', '지난', '최근', '오전', '오후', '새벽', '올해', '내년', '작년', '오는', '한편', '특히', '이어',
+   '사람', '사람들', '모습', '내용', '문제', '결과', '이유', '방법', '시간', '논란', '사건', '사고', '상황', '현장', '소식', '근황', '공개', '발표', '확정', '진행',
+   '예정', '계획', '검토', '추진', '이름', '유명인', '가운데', '시작', '종료', '마감', '돌입', '중심', '위주', '정리', '업데이트', '인터뷰', '단상', '모아보기',
+   '데일리', '라이브', '포토', '화보', '현황', '결국', '당시', '지금은', '네티즌', '누리꾼', '화제', '관심', '반응', '입장', '주장', '밝혀', '밝혔', '전해', '전했',
+   '알려', '따르면', '대비', '기준'].forEach(function (w) { NS_STOP[w] = 1; });
+  var NS_PERSON_ROLES = ['작곡가', '가수', '배우', '방송인', '개그맨', '코미디언', '예능인', '감독', '선수', '코치', '작가', '아티스트', '래퍼', '아이돌', '모델', '진행자', '아나운서',
+    '성우', '정치인', '대통령', '국회의원', '의원', '시장', '군수', '구청장', '도지사', '지사', '장관', '총리', '교수', '교사', '변호사', '검사', '판사', '의사', '간호사', '기자',
+    '앵커', '회장', '대표', '대표이사', '사장', '위원장', '조합장', '연구원', '박사', '목사', '신부', '스님', '장군', '경찰', '소방관', '유튜버', '인플루언서', '크리에이터',
+    '프로게이머', '사무총장', '후보'];
+  var NS_CONFLICT_ROLES = ['위원장', '부위원장', '수석부위원장', '노조', '노동조합', '당선', '출마', '후보', '선거', '투표', '개표', '득표', '의원', '시장', '군수', '구청장', '도지사',
+    '지사', '장관', '총리', '교수', '총장', '대표이사', '대표', '사장', '회장', '부회장', '조합장', '이사장', '원장', '관장', '처장', '과장', '팀장', '본부장', '사무총장', '감사',
+    '공무원', '공직', '정당', '시의회', '도의회', '국회', '농협', '수협', '축협', '교사', '선생님', '경찰', '소방관', '군인', '장교', '목사', '신부', '스님', '변호사', '판사', '검사'];
+  var NS_REGION_MARKERS = ['충북도', '충청북도', '충남도', '충청남도', '전북도', '전북자치도', '전남도', '전라남도', '경북도', '경상북도', '경남도', '경상남도', '강원도',
+    '강원특별자치도', '제주도', '경기도', '서울시', '부산시', '대구시', '인천시', '광주시', '대전시', '울산시', '세종시', '충북', '충남', '전북', '전남', '경북', '경남'];
+  var NS_BINDING_ROLES = ['후보', '위원장', '대표', '교수', '의원', '시장', '군수', '구청장', '도지사', '작곡가', '가수', '배우', '감독', '선수', '작가', '기자', '사장', '회장', '조합장',
+    '총장', '목사', '신부', '스님', '변호사', '판사', '검사', '장관', '대통령', '씨'];
+
+  function nsNorm(s) {
+    if (s == null) return '';
+    var t = String(s);
+    t = t.replace(/<\/?(?:b|strong|em|i|u|span)(?:\s[^>]*)?>/gi, '');
+    t = t.replace(/<[^>]+>/g, ' ');
+    t = t.replace(/&nbsp;/gi, ' ').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&amp;/gi, '&');
+    return t.toLowerCase().replace(/\s+/g, ' ').trim();
+  }
+  function nsRolesReady(s) { return String(s || '').replace(/대표(?:작|팀|적|하|곡|로|성)/g, ' '); }
+  function nsStem(w) {
+    if (!w || w.length < 4) return w || '';
+    for (var i = 0; i < NS_PARTICLES.length; i++) {
+      var p = NS_PARTICLES[i];
+      if (w.length >= 3 + p.length && w.length - p.length >= 2 && w.slice(w.length - p.length) === p) return w.slice(0, w.length - p.length);
+    }
+    return w;
+  }
+  function nsStemsOf(normText) {
+    var out = [];
+    if (!normText) return out;
+    var parts = normText.split(/[^0-9a-z가-힣]+/);
+    for (var i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      var st = nsStem(parts[i]);
+      if (st.length >= 2) out.push(st);
+    }
+    return out;
+  }
+  function nsLooksLikePersonName(kw) {
+    var k = String(kw == null ? '' : kw).trim();
+    return /^[가-힣]{2,4}$/.test(k) && !NS_AMBIGUOUS[k];
+  }
+  function nsMarkersIn(normText, list) {
+    var out = [];
+    if (!normText) return out;
+    var ready = nsRolesReady(normText);
+    for (var i = 0; i < list.length; i++) if (ready.indexOf(list[i]) >= 0) out.push(list[i]);
+    return out;
+  }
+  function nsCoreTokens(kw, texts) {
+    var out = [], seen = {};
+    if (!texts || !texts.length) return out;
+    var k = nsNorm(kw), ks = nsStem(k);
+    for (var i = 0; i < texts.length; i++) {
+      var stems = nsStemsOf(nsNorm(texts[i]));
+      for (var j = 0; j < stems.length; j++) {
+        var st = stems[j];
+        if (st.length < 2 || /[0-9]/.test(st) || NS_STOP[st] || st === k || st === ks) continue;
+        if (!seen[st]) { seen[st] = 1; out.push(st); }
+      }
+    }
+    return out;
+  }
+  function nsCommonPrefix(a, b) { var n = Math.min(a.length, b.length), i = 0; while (i < n && a.charAt(i) === b.charAt(i)) i++; return i; }
+  function nsOverlap(g, text) {
+    if (!g || !g.tokens.length) return 0;
+    var candNorm = nsNorm(text);
+    if (!candNorm) return 0;
+    var candStems = nsStemsOf(candNorm), hits = 0;
+    for (var i = 0; i < g.tokens.length; i++) {
+      var t = g.tokens[i], hit = candNorm.indexOf(t) >= 0;
+      if (!hit) {
+        for (var j = 0; j < candStems.length; j++) {
+          var c = candStems[j];
+          if (c.length >= 2 && (c.indexOf(t) === 0 || t.indexOf(c) === 0) && nsCommonPrefix(t, c) >= 2) { hit = true; break; }
+        }
+      }
+      if (hit) hits++;
+    }
+    return hits;
+  }
+  function nsGuard(kw, texts) {
+    if (!nsLooksLikePersonName(kw)) return null;
+    var tokens = nsCoreTokens(kw, texts);
+    if (!tokens.length) return null;
+    var normed = [];
+    (texts || []).forEach(function (x) { var n = nsNorm(x); if (n) normed.push(n); });
+    var ref = normed.join(' ');
+    var refConf = {};
+    nsMarkersIn(ref, NS_CONFLICT_ROLES).concat(nsMarkersIn(ref, NS_REGION_MARKERS)).forEach(function (m) { refConf[m] = 1; });
+    return { kw: String(kw == null ? '' : kw).trim(), kNorm: nsNorm(kw), tokens: tokens, ref: ref, refConf: refConf, refPerson: nsMarkersIn(ref, NS_PERSON_ROLES).length > 0 };
+  }
+  function nsConflict(g, text) {
+    var out = [];
+    if (!g) return out;
+    var cand = nsNorm(text);
+    if (!cand) return out;
+    nsMarkersIn(cand, NS_CONFLICT_ROLES).concat(nsMarkersIn(cand, NS_REGION_MARKERS)).forEach(function (m) { if (!g.refConf[m] && out.indexOf(m) < 0) out.push(m); });
+    return out;
+  }
+  function nsEscapeRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  function nsHasBinding(g, candNorm) {
+    if (!g || !candNorm) return false;
+    try {
+      var re = new RegExp(nsEscapeRe(g.kNorm) + '\\s?(?:' + NS_BINDING_ROLES.map(nsEscapeRe).join('|') + ')');
+      return re.test(candNorm);
+    } catch (e) { return false; }
+  }
+  function nsTextOf(n) { return n ? ((n.title || '') + ' ' + (n.snippet || '') + ' ' + (n.koTitle || '')) : ''; }
+  function nsIsNamesake(g, text) {
+    if (!g) return false;
+    var cand = nsNorm(text);
+    if (!cand || cand.indexOf(g.kNorm) < 0) return false;
+    if (nsOverlap(g, text) > 0) return false;
+    return nsConflict(g, text).length > 0;
+  }
+  function nsFilterNews(g, items, nowMs) {
+    var arr = items || [];
+    if (!g || !g.tokens.length || !arr.length) return { kept: arr.slice(), removed: [] };
+    var newest = 0;
+    arr.forEach(function (n) { var t = Number(n && n.pubTime || 0); if (t > newest) newest = t; });
+    var anchor = newest > 0 ? newest : nowMs;
+    var active = g.refPerson;
+    if (!active) { for (var b = 0; b < arr.length; b++) { if (nsHasBinding(g, nsNorm(nsTextOf(arr[b])))) { active = true; break; } } }
+    var kept = [], removed = [];
+    arr.forEach(function (n) {
+      if (!n) return;
+      var text = nsTextOf(n);
+      var ov = nsOverlap(g, text);
+      var drop = false;
+      if (active && ov === 0 && nsIsNamesake(g, text)) drop = true;
+      if (!drop && Number(n.pubTime || 0) > 0 && anchor > 0 && (anchor - Number(n.pubTime)) >= NS_STALE_GAP_MS && ov === 0) drop = true;
+      if (drop) removed.push(n); else kept.push(n);
+    });
+    if (!kept.length) return { kept: arr.slice(), removed: [] };
+    return { kept: kept, removed: removed };
+  }
+  function nsFilterText(g, md) {
+    if (!md || !g || !g.refPerson) return md;
+    var lines = String(md).split('\n');
+    var sections = [], cur = null, removed = false;
+    for (var i = 0; i < lines.length; i++) {
+      var t = lines[i].trim();
+      if (!t) continue;
+      if (t.charAt(0) === '#') { cur = { header: t, lines: [] }; sections.push(cur); continue; }
+      if (!cur) { cur = { header: null, lines: [] }; sections.push(cur); }
+      var body = t.replace(/^[•\-·*]\s*/, '').replace(/\*\*/g, '');
+      if (nsOverlap(g, body) === 0 && nsConflict(g, body).length > 0) { removed = true; continue; }
+      cur.lines.push(t);
+    }
+    if (!removed) return md;
+    var parts = [];
+    sections.forEach(function (s) {
+      if (!s.lines.length) return;
+      parts.push((s.header ? s.header + '\n' : '') + s.lines.join('\n'));
+    });
+    return parts.length ? parts.join('\n\n') : md;
+  }
+  /** 상세 화면 문맥(실제 핵심 제목·짧은 제목·요약·최신 대표 기사 제목)으로 동명이인 가드를 만든다. 적용 대상이 아니면 null. */
+  function namesakeGuardForDetail(st, d) {
+    if (!st || !d) return null;
+    var kw = st.keyword || d.keyword || (d.item && d.item.keyword) || '';
+    if (!nsLooksLikePersonName(kw)) return null;
+    var texts = [];
+    function push(x) { var t = (x == null ? '' : String(x)).trim(); if (t) texts.push(t); }
+    push(d.headline);
+    var te = titleEntryFor(catsKey(st.scope, st.country), kw);
+    if (te) { push(te.headline); push(te.shortTitle); }
+    push(d.item && d.item.summary);
+    push(d.whyKo);
+    push(d.koTitle);
+    var all = (d.apiNews || []).concat(d.rssNews || []);
+    var anchor = null, best = 0;
+    all.forEach(function (n) { if (n && n.title && Number(n.pubTime || 0) > best) { best = Number(n.pubTime || 0); anchor = n; } });
+    if (!anchor) { for (var i = 0; i < all.length; i++) { if (all[i] && all[i].title) { anchor = all[i]; break; } } }
+    if (anchor) push(anchor.title);
+    var g = nsGuard(kw, texts);
+    if (!g) return null;
+    var active = g.refPerson;
+    if (!active) { for (var j = 0; j < all.length; j++) { if (nsHasBinding(g, nsNorm(nsTextOf(all[j])))) { active = true; break; } } }
+    return active ? g : null;
+  }
+  function computeNamesakeView(st, d) {
+    var g = namesakeGuardForDetail(st, d);
+    if (!g) return null;
+    var now = Date.now();
+    var af = nsFilterNews(g, d.apiNews || [], now);
+    var rf = nsFilterNews(g, d.rssNews || [], now);
+    return { guard: g, apiNews: af.kept, rssNews: rf.kept };
+  }
+  function namesakeTextFor(st, d, text) {
+    if (!text) return text;
+    var g = namesakeGuardForDetail(st, d);
+    if (!g) return text;
+    return nsFilterText(g, text);
+  }
+  /** 동명이인 가드가 켜졌을 때 대표 사진이 남은 관련 기사(또는 대표 기사)에서 온 것인지 확인. 아니면 사진 숨김. */
+  function photoAllowedForNamesake(st, p) {
+    var v = st && st._nsView;
+    if (!v) return true;
+    var u = safeHttpUrl((p && p.articleUrl) || '');
+    if (!u) return false;
+    var kept = (v.apiNews || []).concat(v.rssNews || []);
+    for (var i = 0; i < kept.length; i++) if (safeHttpUrl(kept[i] && kept[i].url) === u) return true;
+    var d = st.detail || {};
+    if (u === safeHttpUrl(d.articleUrl || '')) return true;
+    if (d.item && u === safeHttpUrl(d.item.url || '')) return true;
+    return false;
+  }
+
   function newsRowHtml(n, showOrig) {
     var title = (!showOrig && n.koTitle) ? n.koTitle : n.title;
     var meta = (n.source || '').trim() || hostOf(n.url);
@@ -2906,6 +3151,8 @@
     if (!slot) return;
     var p = st.photo;
     if (!p || !p.dataUri) { slot.innerHTML = ''; return; }
+    // v2.0.16 – 동명이인 가드가 켜졌는데 사진이 남은 관련 기사 밖(예: 충북도 노조위원장 기사 ggilbo.com)에서 왔으면 숨긴다.
+    if (st.detail && !photoAllowedForNamesake(st, p)) { slot.innerHTML = ''; return; }
     var clickable = !!(p.articleUrl && /^https?:\/\//i.test(p.articleUrl));
     var cap = (p.label || '관련 사진') + (clickable ? '  ›' : '');
     slot.innerHTML = '<' + (clickable ? 'button' : 'div') + ' class="photo-card"' + (clickable ? ' data-url="' + esc(p.articleUrl) + '"' : '') + '>' +
@@ -2935,6 +3182,7 @@
         var kwCopy = st2.keyword || d2.keyword || (d2.item && d2.item.keyword) || '';
         var kwCopyAll = [kwCopy || '', d2.koTitle || ''].join(' ').trim();
         var processedCopy = sumProcessSummary(rawCopy, kwCopyAll);
+        processedCopy = namesakeTextFor(st2, d2, processedCopy);
         if (!st2.showOriginal && processedCopy) processedCopy = sumLocalizeNames(processedCopy, kwCopy, d2.koTitle || '');
         copyText(sumToPlain(processedCopy) || d2.summaryPlain || '');
       }
@@ -3501,10 +3749,10 @@
     },
     appInfo: function () {
       return {
-        ok: true, versionName: '2.0.12', versionCode: 24, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
+        ok: true, versionName: '2.0.13', versionCode: 25, webUiVersion: WEB_UI_VERSION, platform: 'web-demo',
         update: {
-          ok: true, hasUpdate: false, currentVersion: '2.0.12', latestVersion: '2.0.12',
-          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.12/silgum-widget-v2.0.12.apk',
+          ok: true, hasUpdate: false, currentVersion: '2.0.13', latestVersion: '2.0.13',
+          downloadUrl: 'https://github.com/Eastmary-creator/silgum-widget/releases/download/v2.0.13/silgum-widget-v2.0.13.apk',
           releasePage: 'https://github.com/Eastmary-creator/silgum-widget/releases/latest',
           notes: '', error: '', checkedAt: Date.now(), fromCache: true
         }
@@ -3755,6 +4003,10 @@
   window.__silgumProcessSummary = function (raw, keyword) { return sumProcessSummary(raw, keyword); };
   // v2.0.12 – 빈 섹션(특히 '함께 나온 소식') 숨김 렌더 결과를 직접 확인할 수 있게 노출
   window.__silgumRenderSummaryHtml = function (marked) { return renderSummaryHtml(marked); };
+  // v2.0.16 – 동명이인 가드 단위 테스트용 훅
+  window.__silgumNamesakeGuard = function (kw, texts) { return nsGuard(kw, texts || []); };
+  window.__silgumNamesakeFilterNews = function (kw, texts, items, nowMs) { var g = nsGuard(kw, texts || []); if (!g) return { kept: (items || []).slice(), removed: [] }; var af = g.refPerson ? g : g; return nsFilterNews(af, items || [], nowMs || Date.now()); };
+  window.__silgumNamesakeText = function (kw, texts, md) { var g = nsGuard(kw, texts || []); return g ? nsFilterText(g, md) : md; };
   window.__silgumCleanDisplayTitle = function (title) { return cleanDisplayTitle(title); };
   window.__silgumSameEventCluster = function (a, b) { return sameEventCluster(a, b); };
   window.__silgumComputeMergedItems = function (items, key) { return computeMergedItems(items || [], key || 'domestic'); };
